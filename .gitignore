@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+node_modules/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Raw downloaded archives / temp probes / personal notes
+data/dellivery_pack_v1.1.zip
+data/tms_docs.html
+data/tms_openapi.json
+docs/Hackathon Strategy Brief.pdf
+eval/last_run_*.json

@@ -1,0 +1,62 @@
+from functools import lru_cache
+from typing import List
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # App
+    app_env: str = "development"
+    log_level: str = "INFO"
+    port: int = 8000
+
+    # Database
+    database_url: str = "sqlite+aiosqlite:///./dellivery_dev.db"
+
+    # TMS
+    tms_base_url: str = "https://d2fx6o52qv8n2b.cloudfront.net"
+    default_tms_api_key: str = ""
+    tms_rpm_limit: int = 30
+    tms_max_retries: int = 4
+    tms_timeout_seconds: float = 12.0
+    tms_pincode_cache_ttl_seconds: int = 86400
+
+    # Security
+    key_encryption_secret: str = "dev-insecure-change-me-in-production"
+
+    # LLM (Gemini REST API)
+    gemini_api_key: str = ""
+    gemini_models: str = "gemini-2.5-flash-lite,gemini-2.5-flash,gemini-2.0-flash"
+    llm_timeout_seconds: float = 15.0
+    llm_temperature: float = 0.1
+    usd_to_inr: float = 86.0
+
+    # Eval hooks & Ops policy
+    eval_hooks_enabled: bool = True
+    reminder_after_seconds: int = 7200
+    auto_poll_interval_seconds: int = 0
+
+    @property
+    def gemini_model_list(self) -> List[str]:
+        return [m.strip() for m in self.gemini_models.split(",") if m.strip()]
+
+    @property
+    def async_database_url(self) -> str:
+        """Normalize postgres:// or postgresql:// URLs to postgresql+asyncpg://."""
+        url = self.database_url.strip()
+        if url.startswith("postgres://"):
+            return url.replace("postgres://", "postgresql+asyncpg://", 1)
+        if url.startswith("postgresql://") and "+asyncpg" not in url:
+            return url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        return url
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
