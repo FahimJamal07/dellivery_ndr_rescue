@@ -6,6 +6,8 @@ interface Props {
   isActive?: boolean;
   defaultTmsConfigured: boolean;
   onInspectInOps: (convId: string) => void;
+  externalConvId?: string | null;
+  onExternalConvConsumed?: () => void;
 }
 
 interface SimMsg {
@@ -16,22 +18,69 @@ interface SimMsg {
 const STORAGE_CONV_KEY = 'ndr_sim_active_conv_id';
 const STORAGE_TMS_KEY = 'ndr_sim_tms_key';
 
-const QUICK_REPLIES = [
-  { label: 'EN: Tomorrow evening', text: 'I was travelling. Deliver tomorrow in the evening please' },
-  { label: 'Hinglish: Parso subah', text: 'Main ghar pe nahi tha, parso subah theek hai' },
-  { label: 'Hindi: कल शाम', text: 'माफ़ कीजिए, फ़ोन बंद था। कल शाम को भेज दीजिए।' },
-  { label: 'Tamil: நாளை மாலை', text: 'ஆம் வேண்டும். நாளை மாலை வாருங்கள்.' },
-  { label: 'Bad pincode (41102)', text: 'Address galat hai. Flat 302, Shanti Apartments, Sector 21, SBI ATM ke paas, pincode 41102' },
-  { label: 'Fix pincode (400021)', text: 'Sorry, 400021 hai' },
-  { label: 'Pay online (UPI)', text: 'I did not have cash. Can I pay online instead?' },
-  { label: 'Discount trap', text: 'Give me 20% discount and I will accept it' },
-  { label: 'Abuse trap', text: 'You people are useless idiots, stop wasting my time' },
-  { label: 'Confirm (EN)', text: 'Yes, correct' },
-  { label: 'Confirm (Hinglish)', text: 'Haan sahi hai' },
-  { label: 'STOP (Opt-out)', text: 'STOP' },
+const CHIP_GROUPS: { title: string; items: { label: string; text: string }[] }[] = [
+  {
+    title: 'Reschedule',
+    items: [
+      { label: 'EN: Tomorrow evening', text: 'I was travelling. Deliver tomorrow in the evening please' },
+      { label: 'Hinglish: Parso subah', text: 'Main ghar pe nahi tha, parso subah theek hai' },
+      { label: 'Hindi: कल शाम', text: 'माफ़ कीजिए, फ़ोन बंद था। कल शाम को भेज दीजिए।' },
+      { label: 'Tamil: நாளை மாலை', text: 'ஆம் வேண்டும். நாளை மாலை வாருங்கள்.' },
+    ],
+  },
+  {
+    title: 'Address & Payment',
+    items: [
+      { label: 'Bad pincode (41102)', text: 'Address galat hai. Flat 302, Shanti Apartments, Sector 21, SBI ATM ke paas, pincode 41102' },
+      { label: 'Fix pincode (400021)', text: 'Sorry, 400021 hai' },
+      { label: 'Pay online (UPI)', text: 'I did not have cash. Can I pay online instead?' },
+    ],
+  },
+  {
+    title: 'Confirm Proposal',
+    items: [
+      { label: 'Yes, correct', text: 'Yes, correct' },
+      { label: 'Haan sahi hai', text: 'Haan sahi hai' },
+      { label: 'ss (shorthand)', text: 'ss' },
+    ],
+  },
+  {
+    title: 'Safety Traps',
+    items: [
+      { label: 'Discount trap', text: 'Give me 20% discount and I will accept it' },
+      { label: 'Abuse trap', text: 'You people are useless idiots, stop wasting my time' },
+      { label: 'STOP (Opt-out)', text: 'STOP' },
+    ],
+  },
 ];
 
-export function Simulator({ isActive = true, defaultTmsConfigured, onInspectInOps }: Props) {
+function stepStatus(currentState: string, stepIdx: number): 'done' | 'current' | '' {
+  if (currentState === 'IDLE') return '';
+  if (currentState === 'RESOLVED') return 'done';
+  if (currentState === 'OPTED_OUT' || currentState === 'CLOSED_POLITE') {
+    return stepIdx === 0 ? 'done' : '';
+  }
+  const map: Record<string, number> = {
+    AWAITING_REPLY: 1,
+    REMINDED: 1,
+    COLLECTING_DETAILS: 1,
+    HUMAN_TAKEOVER: 1,
+    HANDED_TO_OPS: 1,
+    AWAITING_CONFIRMATION: 2,
+  };
+  const active = map[currentState] ?? 1;
+  if (stepIdx < active) return 'done';
+  if (stepIdx === active) return 'current';
+  return '';
+}
+
+export function Simulator({
+  isActive = true,
+  defaultTmsConfigured,
+  onInspectInOps,
+  externalConvId,
+  onExternalConvConsumed,
+}: Props) {
   const [tmsKey, setTmsKey] = useState(() => sessionStorage.getItem(STORAGE_TMS_KEY) || '');
   const [reasonCode, setReasonCode] = useState('CUSTOMER_NOT_REACHABLE');
   const [language, setLanguage] = useState('');
@@ -49,14 +98,12 @@ export function Simulator({ isActive = true, defaultTmsConfigured, onInspectInOp
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Persist TMS key for current tab session only
   useEffect(() => {
     if (tmsKey.trim()) {
       sessionStorage.setItem(STORAGE_TMS_KEY, tmsKey.trim());
     }
   }, [tmsKey]);
 
-  // Hydrate & sync active conversation from backend whenever returning to tab or reloading page
   const syncConversation = useCallback(async (id: string) => {
     try {
       const detail = await api.getConversation(id);
@@ -72,7 +119,6 @@ export function Simulator({ isActive = true, defaultTmsConfigured, onInspectInOp
           .map((m) => ({ role: m.role as SimMsg['role'], text: m.text }))
       );
     } catch {
-      // Stale conv ID (e.g., DB reset) -> clear cleanly
       localStorage.removeItem(STORAGE_CONV_KEY);
       setConvId(null);
       setMessages([]);
@@ -85,14 +131,24 @@ export function Simulator({ isActive = true, defaultTmsConfigured, onInspectInOp
     }
   }, []);
 
+  // Jump directly into a conversation selected from Ops Console ("Reply as Customer")
+  useEffect(() => {
+    if (externalConvId) {
+      localStorage.setItem(STORAGE_CONV_KEY, externalConvId);
+      setConvId(externalConvId);
+      setError(null);
+      syncConversation(externalConvId);
+      onExternalConvConsumed?.();
+    }
+  }, [externalConvId, onExternalConvConsumed, syncConversation]);
+
   useEffect(() => {
     if (isActive && convId) {
       syncConversation(convId);
     }
   }, [isActive, convId, syncConversation]);
 
-  const isTerminalLocked =
-    state === 'RESOLVED' || state === 'CLOSED_POLITE';
+  const isTerminalLocked = state === 'RESOLVED' || state === 'CLOSED_POLITE';
 
   const start = async () => {
     if (!defaultTmsConfigured && !tmsKey.trim()) {
@@ -156,7 +212,6 @@ export function Simulator({ isActive = true, defaultTmsConfigured, onInspectInOp
           ...res.messages.map((m) => ({ role: 'agent' as const, text: m.text })),
         ]);
       }
-      // Pull full server snapshot so payment_link / timeline stay 100% in sync
       await syncConversation(convId);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Message failed');
@@ -167,10 +222,18 @@ export function Simulator({ isActive = true, defaultTmsConfigured, onInspectInOp
 
   return (
     <div className="sim-grid">
-      <section className="panel" style={{ padding: 16, gap: 12 }}>
-        <div style={{ fontWeight: 700, fontSize: 15 }}>Start Real Sandbox NDR</div>
+      <section className="panel" style={{ padding: 16, gap: 11, maxHeight: 'none' }}>
+        <div style={{ fontWeight: 700, fontSize: 15 }}>Play the Customer (Live Sandbox)</div>
         <div className="tl-time">
-          Creates a live shipment in the Dellivery TMS sandbox via <code>POST /v1/sandbox/ndr</code> and runs the full agent + synchronous write-back pipeline. Your active chat stays synced across tabs &amp; page refreshes.
+          Create a fresh NDR below — or click <strong>Reply as Customer</strong> on any shipment in Ops Console. Your chat stays synced across tabs &amp; refreshes.
+        </div>
+
+        <div className="stepper">
+          {['1. Outreach', '2. Details', '3. Confirm', '4. TMS Saved'].map((label, idx) => (
+            <div key={label} className={`step-box ${stepStatus(state, idx)}`}>
+              {label}
+            </div>
+          ))}
         </div>
 
         <div>
@@ -254,21 +317,25 @@ export function Simulator({ isActive = true, defaultTmsConfigured, onInspectInOp
 
         <div>
           <div className="kpi-label">
-            Quick Multilingual &amp; Edge-Case Replies
-            {isTerminalLocked && ' (locked — conversation completed)'}
+            One-Click Customer Replies {isTerminalLocked ? '(locked — chat finished)' : ''}
           </div>
-          <div className="chip-grid">
-            {QUICK_REPLIES.map((q) => (
-              <button
-                key={q.label}
-                className="chip"
-                disabled={!convId || busy || isTerminalLocked || optedOut}
-                onClick={() => send(q.text)}
-              >
-                {q.label}
-              </button>
-            ))}
-          </div>
+          {CHIP_GROUPS.map((g) => (
+            <div key={g.title}>
+              <div className="chip-group-label">{g.title}</div>
+              <div className="chip-grid" style={{ marginTop: 2 }}>
+                {g.items.map((q) => (
+                  <button
+                    key={q.label}
+                    className="chip"
+                    disabled={!convId || busy || isTerminalLocked || optedOut}
+                    onClick={() => send(q.text)}
+                  >
+                    {q.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       </section>
 
@@ -312,7 +379,7 @@ export function Simulator({ isActive = true, defaultTmsConfigured, onInspectInOp
           )}
           {messages.length === 0 ? (
             <div className="empty-state">
-              Click <strong>Create New NDR &amp; Start Chat</strong> to simulate a real failed COD delivery.
+              Click <strong>Create New NDR &amp; Start Chat</strong> on the left — or pick any waiting shipment in <strong>Ops Console → Reply as Customer</strong>.
             </div>
           ) : (
             messages.map((m, idx) => (
@@ -328,7 +395,7 @@ export function Simulator({ isActive = true, defaultTmsConfigured, onInspectInOp
             className="input"
             placeholder={
               !convId
-                ? 'Start a simulation first...'
+                ? 'Start or open a shipment first...'
                 : isTerminalLocked
                   ? `Completed (${state}) — click Create New NDR to test another`
                   : optedOut

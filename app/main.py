@@ -604,6 +604,56 @@ async def trigger_reminder(
     return res
 
 
+@app.post("/api/ops/sweep-reminders")
+async def sweep_reminders(
+    min_idle_seconds: Optional[int] = Query(default=None, ge=0),
+    session: AsyncSession = Depends(get_session),
+    orch: NDRRescueOrchestrator = Depends(get_orchestrator),
+) -> dict[str, Any]:
+    """Check idle AWAITING_REPLY / REMINDED conversations against reminder SLA.
+
+    - AWAITING_REPLY past SLA -> sends single reminder (1/1 max).
+    - REMINDED past SLA -> hands off to Gurugram NDR desk (never spams a 2nd reminder).
+    - OPTED_OUT / RESOLVED / HUMAN_TAKEOVER / CLOSED_POLITE are strictly skipped.
+    """
+    cutoff_seconds = (
+        get_settings().reminder_after_seconds
+        if min_idle_seconds is None
+        else min_idle_seconds
+    )
+    now = datetime.now(timezone.utc)
+    stmt = select(Conversation).where(
+        Conversation.state.in_(["AWAITING_REPLY", "REMINDED"]),
+        Conversation.opted_out.is_(False),
+        Conversation.human_takeover.is_(False),
+    )
+    candidates = (await session.execute(stmt)).scalars().all()
+    reminded = 0
+    handed_off = 0
+    skipped_within_sla = 0
+    for c in candidates:
+        ref_time = c.last_agent_at or c.created_at
+        if ref_time.tzinfo is None:
+            ref_time = ref_time.replace(tzinfo=timezone.utc)
+        idle_s = (now - ref_time).total_seconds()
+        if idle_s < cutoff_seconds:
+            skipped_within_sla += 1
+            continue
+        res = await orch.send_reminder(session, c)
+        if res.get("status") == "reminded":
+            reminded += 1
+        elif res.get("status") == "handed_to_ops":
+            handed_off += 1
+    await session.commit()
+    return {
+        "checked": len(candidates),
+        "reminded": reminded,
+        "handed_to_ops": handed_off,
+        "skipped_within_sla": skipped_within_sla,
+        "sla_seconds": cutoff_seconds,
+    }
+
+
 @app.get("/api/metrics")
 async def ops_metrics(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
     convs = (await session.execute(select(Conversation))).scalars().all()

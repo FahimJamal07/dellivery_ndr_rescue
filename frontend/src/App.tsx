@@ -12,6 +12,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('ops');
   const [config, setConfig] = useState<ConfigStatus | null>(null);
   const [focusConvId, setFocusConvId] = useState<string | null>(null);
+  const [simTargetConvId, setSimTargetConvId] = useState<string | null>(null);
 
   useEffect(() => {
     api.getConfig().then(setConfig).catch(() => {});
@@ -20,6 +21,11 @@ export default function App() {
   const jumpToOps = (convId: string) => {
     setFocusConvId(convId);
     setTab('ops');
+  };
+
+  const jumpToSimulator = (convId: string) => {
+    setSimTargetConvId(convId);
+    setTab('simulator');
   };
 
   return (
@@ -80,12 +86,15 @@ export default function App() {
             isActive={tab === 'ops'}
             focusConvId={focusConvId}
             onFocusConsumed={() => setFocusConvId(null)}
+            onOpenInSimulator={jumpToSimulator}
           />
         </div>
         <div style={{ display: tab === 'simulator' ? 'contents' : 'none' }}>
           <Simulator
             isActive={tab === 'simulator'}
             onInspectInOps={jumpToOps}
+            externalConvId={simTargetConvId}
+            onExternalConvConsumed={() => setSimTargetConvId(null)}
             defaultTmsConfigured={Boolean(config?.default_tms_configured)}
           />
         </div>

@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Bell,
+  Clock,
   Download,
   Eye,
   Hand,
+  MessageSquare,
   RefreshCw,
   Send,
   ShieldAlert,
@@ -17,6 +19,17 @@ interface Props {
   isActive?: boolean;
   focusConvId?: string | null;
   onFocusConsumed?: () => void;
+  onOpenInSimulator?: (convId: string) => void;
+}
+
+function fmtWaitDuration(iso?: string | null): string {
+  if (!iso) return '—';
+  const sec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
 }
 
 function fmtUptime(sec: number): string {
@@ -41,7 +54,7 @@ function fmtTime(iso?: string | null): string {
   return new Date(iso).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
 }
 
-export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed }: Props) {
+export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed, onOpenInSimulator }: Props) {
   const [metrics, setMetrics] = useState<OpsMetrics | null>(null);
   const [items, setItems] = useState<ConversationSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -161,6 +174,25 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed }: Pr
     }
   };
 
+  const handleSweep = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api.sweepReminders();
+      setNotice({
+        msg:
+          res.reminded + res.handed_to_ops > 0
+            ? `Reminder sweep done: ${res.reminded} reminded, ${res.handed_to_ops} handed to ops (checked ${res.checked}).`
+            : `Reminder sweep checked ${res.checked} open chat(s): all still within the ${Math.round(res.sla_seconds / 60)}m SLA window (use per-chat Reminder to send early).`,
+      });
+      await refreshAll();
+    } catch (e) {
+      setNotice({ msg: e instanceof Error ? e.message : 'Sweep failed', error: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleOpsSend = async () => {
     if (!detail || !opsText.trim()) return;
     setBusy(true);
@@ -221,10 +253,39 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed }: Pr
                 </>
               )}
             </div>
-            <button className="btn" style={{ padding: '4px 9px' }} onClick={refreshAll} disabled={refreshing}>
-              <RefreshCw size={12} className={refreshing ? 'spin' : ''} />
-              {refreshing ? 'Refreshing' : 'Refresh Now'}
-            </button>
+            <div className="btn-row">
+              <button className="btn" style={{ padding: '4px 9px' }} onClick={handleSweep} disabled={busy} title="Check idle chats against 2-hour reminder SLA">
+                <Clock size={12} />
+                Run Reminder Sweep
+              </button>
+              <button className="btn" style={{ padding: '4px 9px' }} onClick={refreshAll} disabled={refreshing}>
+                <RefreshCw size={12} className={refreshing ? 'spin' : ''} />
+                {refreshing ? 'Refreshing' : 'Refresh Now'}
+              </button>
+            </div>
+          </div>
+
+          <div className="pipeline-pills">
+            <span className="tl-time" style={{ fontWeight: 600, marginRight: 2 }}>Pipeline:</span>
+            {[
+              { id: 'all', label: 'All', count: metrics.contacted },
+              { id: 'AWAITING_REPLY', label: 'Waiting on Customer', count: undefined },
+              { id: 'AWAITING_CONFIRMATION', label: 'Confirming', count: undefined },
+              { id: 'RESOLVED', label: 'Rescued / Resolved', count: metrics.resolved },
+              { id: 'REMINDED', label: 'Reminded (1/1)', count: undefined },
+              { id: 'HUMAN_TAKEOVER', label: 'Human Takeover', count: metrics.human_takeover },
+              { id: 'HANDED_TO_OPS', label: 'Handed to Ops', count: metrics.handed_to_ops },
+              { id: 'OPTED_OUT', label: 'Opted Out', count: metrics.opted_out },
+            ].map((p) => (
+              <button
+                key={p.id}
+                className={`pipe-pill ${filters.state === p.id ? 'active' : ''}`}
+                onClick={() => setFilters((f) => ({ ...f, state: p.id }))}
+              >
+                {p.label}
+                {p.count !== undefined && <strong>{p.count}</strong>}
+              </button>
+            ))}
           </div>
 
           <div className="kpi-grid">
@@ -404,6 +465,17 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed }: Pr
             </div>
             {detail && (
               <div className="btn-row">
+                {onOpenInSimulator && detail.state !== 'RESOLVED' && detail.state !== 'CLOSED_POLITE' && (
+                  <button
+                    className="btn"
+                    disabled={busy}
+                    onClick={() => onOpenInSimulator(detail.id)}
+                    title="Open this shipment in the WhatsApp Simulator to reply as the customer"
+                  >
+                    <MessageSquare size={12} />
+                    Reply as Customer
+                  </button>
+                )}
                 <button
                   className="btn btn-amber"
                   disabled={busy || detail.opted_out}
@@ -430,6 +502,31 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed }: Pr
           ) : (
             <>
               <div className="chat-scroll">
+                {(detail.state === 'AWAITING_REPLY' || detail.state === 'REMINDED') && (
+                  <div className="state-banner info">
+                    <span>
+                      Waiting on customer reply ({fmtWaitDuration(detail.updated_at)} elapsed) — AI responds automatically once they reply.
+                      {detail.state === 'REMINDED' && ' Reminder 1/1 already sent; next sweep hands off to Ops.'}
+                    </span>
+                    {onOpenInSimulator && (
+                      <button
+                        className="btn btn-primary"
+                        style={{ padding: '4px 10px', fontSize: 11.5 }}
+                        onClick={() => onOpenInSimulator(detail.id)}
+                      >
+                        <MessageSquare size={11} />
+                        Reply as Customer
+                      </button>
+                    )}
+                  </div>
+                )}
+                {detail.state === 'AWAITING_CONFIRMATION' && (
+                  <div className="state-banner warn">
+                    <span>
+                      Proposal sent — waiting for customer confirmation (e.g. &quot;Yes&quot;, &quot;ss&quot;, &quot;Haan sahi hai&quot;) before writing to TMS.
+                    </span>
+                  </div>
+                )}
                 {detail.payment_link && (
                   <div className="toast">
                     Payment link issued by TMS: <strong>{detail.payment_link}</strong>

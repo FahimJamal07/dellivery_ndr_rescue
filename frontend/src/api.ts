@@ -51,6 +51,17 @@ export const api = {
       `/api/conversations/${id}/reminder`,
       { method: 'POST' }
     ),
+  sweepReminders: (minIdleSeconds?: number) =>
+    req<{
+      checked: number;
+      reminded: number;
+      handed_to_ops: number;
+      skipped_within_sla: number;
+      sla_seconds: number;
+    }>(
+      `/api/ops/sweep-reminders${minIdleSeconds != null ? `?min_idle_seconds=${minIdleSeconds}` : ''}`,
+      { method: 'POST' }
+    ),
   syncTms: (body: { tms_api_key?: string; max_pages?: number; per_page?: number }) =>
     req<{ fetched: number; created: number; skipped_existing: number }>('/api/tms/sync', {
       method: 'POST',

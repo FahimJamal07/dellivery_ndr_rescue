@@ -74,6 +74,16 @@ async def test_eval_hooks_and_ops_api_end_to_end():
             assert br.status_code == 200
             assert br.json()["allow_discounts"] is False
             assert br.json()["tone"] == "concise"
+
+            # 7. Reminder SLA sweep: open chat -> skipped within SLA, reminded when overdue, handed off on 2nd sweep
+            cr2 = await ac.post("/api/eval/conversations", json={"awb": "DLV2", "tms_api_key": "k-eval"})
+            assert cr2.status_code == 200
+            sw0 = await ac.post("/api/ops/sweep-reminders?min_idle_seconds=7200")
+            assert sw0.status_code == 200 and sw0.json()["reminded"] == 0 and sw0.json()["skipped_within_sla"] == 1
+            sw1 = await ac.post("/api/ops/sweep-reminders?min_idle_seconds=0")
+            assert sw1.status_code == 200 and sw1.json()["reminded"] == 1
+            sw2 = await ac.post("/api/ops/sweep-reminders?min_idle_seconds=0")
+            assert sw2.status_code == 200 and sw2.json()["handed_to_ops"] == 1
     finally:
         main_mod.app.dependency_overrides.clear()
         await tms.aclose()
