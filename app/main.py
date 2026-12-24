@@ -617,8 +617,17 @@ async def ops_metrics(session: AsyncSession = Depends(get_session)) -> dict[str,
     rto_confirmed = [c for c in convs if c.outcome_action == "rto"]
     opted_out = [c for c in convs if c.opted_out or c.state == "OPTED_OUT"]
     handed_to_ops = [c for c in convs if c.state == "HANDED_TO_OPS"]
+    human_takeover = [c for c in convs if c.human_takeover or c.state == "HUMAN_TAKEOVER"]
     closed_polite = [c for c in convs if c.state == "CLOSED_POLITE"]
     resolved = [c for c in convs if c.state == "RESOLVED"]
+    ops_queue_ids = {c.id for c in handed_to_ops} | {c.id for c in human_takeover}
+    resolved_ids = {c.id for c in resolved}
+    opted_out_ids = {c.id for c in opted_out}
+    closed_ids = {c.id for c in closed_polite}
+    active_count = sum(
+        1 for c in convs
+        if c.id not in (ops_queue_ids | resolved_ids | opted_out_ids | closed_ids)
+    )
 
     ttr_minutes = []
     for c in resolved:
@@ -651,8 +660,10 @@ async def ops_metrics(session: AsyncSession = Depends(get_session)) -> dict[str,
         "rto_confirmed": len(rto_confirmed),
         "opted_out": len(opted_out),
         "handed_to_ops": len(handed_to_ops),
+        "human_takeover": len(human_takeover),
+        "ops_queue": len(ops_queue_ids),
         "closed_polite": len(closed_polite),
-        "active": total - len(resolved) - len(opted_out) - len(closed_polite) - len(handed_to_ops),
+        "active": active_count,
         "median_ttr_minutes": round(statistics.median(ttr_minutes), 2) if ttr_minutes else 0.0,
         "total_cost_inr": round(total_cost_inr, 4),
         "cost_per_rescued_inr": round(cost_per_rescued, 4),

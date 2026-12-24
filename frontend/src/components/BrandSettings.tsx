@@ -18,6 +18,9 @@ export function BrandSettings() {
     try {
       const res = await api.listBrands();
       setBrands(res.brands);
+      const existing = new Set(res.brands.map((b) => b.brand));
+      const nextUnconfigured = KNOWN_BRANDS.find((b) => !existing.has(b));
+      if (nextUnconfigured) setNewBrand(nextUnconfigured);
     } catch (e) {
       setNotice({ msg: e instanceof Error ? e.message : 'Failed to load brands', error: true });
     }

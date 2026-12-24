@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Bell,
@@ -45,6 +45,8 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed }: Pr
   const [metrics, setMetrics] = useState<OpsMetrics | null>(null);
   const [items, setItems] = useState<ConversationSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedId;
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
   const [expandedXray, setExpandedXray] = useState<Record<number, boolean>>({});
   const [expandedEvent, setExpandedEvent] = useState<Record<number, boolean>>({});
@@ -74,7 +76,7 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed }: Pr
       if (focusConvId) {
         setSelectedId(focusConvId);
         onFocusConsumed?.();
-      } else if (!selectedId && list.items.length > 0) {
+      } else if (!selectedIdRef.current && list.items.length > 0) {
         setSelectedId(list.items[0].id);
       }
     } catch (e) {
@@ -82,7 +84,7 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed }: Pr
     } finally {
       setRefreshing(false);
     }
-  }, [filters, focusConvId, onFocusConsumed, selectedId]);
+  }, [filters, focusConvId, onFocusConsumed]);
 
   const loadDetail = useCallback(async (id: string) => {
     try {
@@ -229,7 +231,7 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed }: Pr
             <div className="kpi-card">
               <div className="kpi-label">Contacted</div>
               <div className="kpi-value">{metrics.contacted}</div>
-              <div className="kpi-sub">{metrics.active} active · {metrics.handed_to_ops} ops queue</div>
+              <div className="kpi-sub">{metrics.active} active · {metrics.ops_queue ?? metrics.handed_to_ops} ops queue</div>
             </div>
             <div className="kpi-card">
               <div className="kpi-label">Resolved</div>

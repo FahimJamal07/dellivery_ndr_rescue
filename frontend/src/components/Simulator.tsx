@@ -95,6 +95,10 @@ export function Simulator({ isActive = true, defaultTmsConfigured, onInspectInOp
     state === 'RESOLVED' || state === 'CLOSED_POLITE';
 
   const start = async () => {
+    if (!defaultTmsConfigured && !tmsKey.trim()) {
+      setError('Enter a TMS API key (or set DEFAULT_TMS_API_KEY in .env) before starting a simulation.');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -196,7 +200,7 @@ export function Simulator({ isActive = true, defaultTmsConfigured, onInspectInOp
           <div>
             <label className="kpi-label">Preferred Language</label>
             <select className="select" value={language} onChange={(e) => setLanguage(e.target.value)}>
-              <option value="">null (unknown — 30% of data)</option>
+              <option value="">Unknown (null)</option>
               <option value="en">English (en)</option>
               <option value="hi">Hindi (hi)</option>
               <option value="ta">Tamil (ta)</option>

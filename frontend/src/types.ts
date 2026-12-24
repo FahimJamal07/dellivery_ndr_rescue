@@ -92,6 +92,8 @@ export interface OpsMetrics {
   rto_confirmed: number;
   opted_out: number;
   handed_to_ops: number;
+  human_takeover?: number;
+  ops_queue?: number;
   closed_polite: number;
   active: number;
   median_ttr_minutes: number;
