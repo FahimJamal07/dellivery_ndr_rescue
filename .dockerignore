@@ -1,0 +1,14 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+.env
+.env.*
+*.db
+*.sqlite*
+frontend/node_modules
+frontend/dist
+.pytest_cache
+docs/Hackathon Strategy Brief.pdf
+data/dellivery_pack_v1.1.zip
