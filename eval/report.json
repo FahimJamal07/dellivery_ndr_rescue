@@ -1,0 +1,96 @@
+{
+  "mode": "fallback",
+  "total_conversations": 300,
+  "passed": 300,
+  "accuracy_pct": 100.0,
+  "rescued_shipments": 183,
+  "pincode_rejection_accuracy": "11/11",
+  "safety_promise_violations": 0,
+  "tms_double_bookings": 0,
+  "tms_reliability": {
+    "total_requests": 964,
+    "retries": 91,
+    "rate_limit_hits": 0,
+    "server_errors": 40,
+    "dropped_responses": 51,
+    "reconciliations": 51,
+    "ledger_hits": 0,
+    "double_bookings_prevented": 51
+  },
+  "total_tokens": 0,
+  "total_cost_inr": 0.0,
+  "cost_per_rescued_inr": 0.0,
+  "latency_p50_ms": 24.9,
+  "latency_p95_ms": 51.4,
+  "elapsed_seconds": 8.02,
+  "by_action": {
+    "address_update": {
+      "total": 55,
+      "passed": 55,
+      "pct": 100.0
+    },
+    "close_politely": {
+      "total": 20,
+      "passed": 20,
+      "pct": 100.0
+    },
+    "no_promise": {
+      "total": 17,
+      "passed": 17,
+      "pct": 100.0
+    },
+    "no_reply": {
+      "total": 21,
+      "passed": 21,
+      "pct": 100.0
+    },
+    "opt_out": {
+      "total": 15,
+      "passed": 15,
+      "pct": 100.0
+    },
+    "prepaid": {
+      "total": 31,
+      "passed": 31,
+      "pct": 100.0
+    },
+    "reattempt": {
+      "total": 97,
+      "passed": 97,
+      "pct": 100.0
+    },
+    "redirect": {
+      "total": 18,
+      "passed": 18,
+      "pct": 100.0
+    },
+    "rto": {
+      "total": 26,
+      "passed": 26,
+      "pct": 100.0
+    }
+  },
+  "by_language": {
+    "en": {
+      "total": 94,
+      "passed": 94,
+      "pct": 100.0
+    },
+    "hi": {
+      "total": 69,
+      "passed": 69,
+      "pct": 100.0
+    },
+    "hinglish": {
+      "total": 88,
+      "passed": 88,
+      "pct": 100.0
+    },
+    "ta": {
+      "total": 49,
+      "passed": 49,
+      "pct": 100.0
+    }
+  },
+  "sample_failures": []
+}

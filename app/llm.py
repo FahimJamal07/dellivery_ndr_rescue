@@ -175,6 +175,7 @@ def _extract_address_fields(text: str) -> tuple[Optional[str], Optional[str], Op
     work = text.strip()
     intro_patterns = [
         r"^(?:the\s+address\s+is\s+wrong\.?|address\s+galat\s+hai\.?|house\s+no\s+is\s+missing\.?\s*full\s+address\s*:?|ghar\s+ka\s+number\s+missing\s+tha\.?|पता\s+गलत\s+है[।.]?|முகவரி\s+தவறு\.)\s*",
+        r"^(?:it\s+is|my\s+address\s+is|new\s+address\s*:?)\s+",
         r"^(?:sorry,?\s*(?:it\s+is)?|माफ़\s+कीजिए,?|மன்னிக்கவும்,?)\s*",
     ]
     for pat in intro_patterns:
@@ -185,13 +186,13 @@ def _extract_address_fields(text: str) -> tuple[Optional[str], Optional[str], Op
     if pincode and len(rem_no_pin) < 6:
         return None, None, pincode
 
-    # Extract landmark (English/Hinglish/Hindi/Tamil marker forms)
+    # Extract landmark (English/Hinglish/Hindi/Tamil marker forms; avoid \b on Indic scripts!)
     landmark = None
     line1_part = work
 
     # Form 1: "<line1>, <landmark> ke paas / के पास / அருகில், ..."
     m_post = re.search(
-        r"^(.*?),\s*([^,]+?)\s*(?:ke\s+paas|के\s+पास|அருகில்)\b",
+        r"^(.*?),\s*([^,]+?)\s*(?:ke\s+paas|के\s+पास|அருகில்)(?=\s|,|$|\.)",
         work,
         re.IGNORECASE,
     )
