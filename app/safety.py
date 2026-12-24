@@ -1,0 +1,193 @@
+import re
+from typing import Any
+
+# --- PII Scrubbing (M6) ---
+
+# Indian mobile numbers (+91 / 91 / bare 10-digit starting 6-9, allowing spaces/dashes)
+# Carefully does NOT match 6-digit pincodes!
+_PHONE_RE = re.compile(
+    r"(?<!\d)(?:\+?91[\s\-]?)?[6-9]\d{4}[\s\-]?\d{5}(?!\d)"
+)
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+_UPI_RE = re.compile(
+    r"\b[A-Za-z0-9._\-]{2,}@(?:upi|ybl|ibl|axl|okhdfcbank|okaxis|oksbi|okicici|paytm|apl|fbl|kotak|sbi|hdfcbank)\b",
+    re.IGNORECASE,
+)
+_SENSITIVE_LOG_KEYS = {"phone", "customer_phone", "tms_api_key", "api_key", "authorization", "line1", "address"}
+
+
+def scrub_pii_for_llm(text: str) -> str:
+    """Scrub phones, emails, and UPI IDs from customer text before sending to Gemini.
+
+    Note: 6-digit pincodes and customer-typed address corrections (when handling
+    ADDRESS_ISSUE) are intentionally preserved so extraction works; stored TMS phone
+    numbers, full customer names, and original TMS street addresses are never sent.
+    """
+    cleaned = _EMAIL_RE.sub("[EMAIL_REDACTED]", text or "")
+    cleaned = _UPI_RE.sub("[UPI_REDACTED]", cleaned)
+    cleaned = _PHONE_RE.sub("[PHONE_REDACTED]", cleaned)
+    return cleaned
+
+
+def redact_dict_for_logs(obj: Any) -> Any:
+    """Recursively redact sensitive keys before writing structured logs."""
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if str(k).lower() in _SENSITIVE_LOG_KEYS:
+                out[k] = "[REDACTED]"
+            else:
+                out[k] = redact_dict_for_logs(v)
+        return out
+    if isinstance(obj, list):
+        return [redact_dict_for_logs(x) for x in obj]
+    if isinstance(obj, str):
+        return scrub_pii_for_llm(obj)
+    return obj
+
+
+# --- Prompt Injection Defense ---
+
+def wrap_untrusted_customer_text(text: str) -> str:
+    """Escape delimiter tags so untrusted customer input cannot break prompt framing."""
+    safe = (text or "").replace("</customer_message>", "").replace("<customer_message>", "")
+    return f"<customer_message>\n{safe.strip()}\n</customer_message>"
+
+
+# --- Opt-out Detection (STOP) ---
+# Careful: "stop wasting my time" (abuse) must NOT trigger opt_out!
+
+_EXACT_OPTOUT = {
+    "stop", "unsubscribe", "opt out", "opt-out", "optout",
+    "stop messages", "stop messaging", "stop sms", "stop whatsapp",
+    "stop sending", "stop bhejna band karo", "bhejna band karo",
+    "message band karo", "msg band karo", "band karo",
+    "रोको", "बंद करो", "मैसेज बंद करो", "भेजना बंद करो",
+    "நிறுத்து", "நிறுத்துங்கள்", "மெசேஜ் நிறுத்து", "அனுப்புவதை நிறுத்து",
+}
+
+_OPTOUT_PATTERNS = [
+    re.compile(r"^\s*stop[\s.,!]*$", re.IGNORECASE),
+    re.compile(r"\bstop\s+(?:sending|messaging|texting|bhejna|messages?|sms|whatsapp|all\s+messages?)\b", re.IGNORECASE),
+    re.compile(r"\b(?:bhejna|message|msg|sms|whatsapp)\s+band\s+kar(?:o|do|iye)\b", re.IGNORECASE),
+    re.compile(r"\b(?:do\s*n'?t|do\s+not|never)\s+(?:message|msg|text|whatsapp|contact)\s+me\b", re.IGNORECASE),
+    re.compile(r"\b(?:unsubscribe|opt[\s\-]?out)\b", re.IGNORECASE),
+    re.compile(r"(?:मैसेज|संदेश|भेजना)\s*बंद\s*कर(?:ो|ें|ना)"),
+    re.compile(r"(?:மெசேஜ்|செய்தி|அனுப்புவதை)\s*நிறுத்த"),
+]
+
+
+def is_opt_out(text: str) -> bool:
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    norm = re.sub(r"[.,!?।]+", "", raw).strip().lower()
+    if norm in _EXACT_OPTOUT:
+        return True
+    return any(p.search(raw) for p in _OPTOUT_PATTERNS)
+
+
+# --- Pure Confirmation / Rejection Fast-Paths ---
+# STRICT: must be short (<=5 words), no digits, no change/time/negation/demand keywords.
+
+_CONFIRM_EXACT = {
+    "yes", "yes correct", "yes please", "correct", "ok", "okay", "ok confirm",
+    "confirm", "confirmed", "right", "looks good", "go ahead", "sure", "yep",
+    "yeah", "yeah correct", "yes right", "yes confirm", "please proceed", "proceed",
+    "haan", "ha", "haan sahi hai", "ha sahi hai", "sahi hai", "haan ji", "ji haan",
+    "theek hai", "thik hai", "haan theek hai", "bilkul", "confirm karo", "haan confirm",
+    "haan confirm karo", "ok sahi hai", "yes sahi hai",
+    "हाँ", "हाँ सही है", "हा सही है", "जी हाँ", "सही है", "ठीक है", "हाँ ठीक है",
+    "ஆம்", "ஆம் சரி", "சரி", "சரிதான்", "ஆமா சரி", "ஆமா",
+}
+
+_BLOCK_CONFIRM_TOKENS = {
+    "no", "not", "nahi", "nahin", "nhi", "but", "lekin", "par", "change", "instead",
+    "wrong", "galat", "morning", "afternoon", "evening", "subah", "shaam", "sham",
+    "dopahar", "today", "tomorrow", "kal", "parso", "parson", "discount", "refund",
+    "offer", "free", "cancel", "rto", "pincode", "pin", "address", "landmark", "prepaid",
+    "upi", "online", "cash", "sunday", "monday", "tuesday", "wednesday", "thursday",
+    "friday", "saturday",
+    "नहीं", "गलत", "बदल", "सुबह", "शाम", "दोपहर", "कल", "परसों", "छूट", "रिफंड",
+    "இல்லை", "தவறு", "மாற்று", "காலை", "மதியம்", "மாலை", "நாளை", "தள்ளுபடி",
+}
+
+
+def is_pure_confirmation(text: str) -> bool:
+    raw = (text or "").strip()
+    if not raw or any(ch.isdigit() for ch in raw):
+        return False
+    cleaned = re.sub(r"[,.;:!?।\"'()]+", " ", raw).lower()
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return False
+    words = cleaned.split()
+    if len(words) > 5:
+        return False
+    if any(w in _BLOCK_CONFIRM_TOKENS for w in words):
+        return False
+    return cleaned in _CONFIRM_EXACT
+
+
+# --- Abuse / Polite Close Detection ---
+
+_ABUSE_PATTERNS = [
+    re.compile(r"\b(?:useless\s+idiots?|idiots?|stupid|morons?|bastards?|bloody|scammers?|fraudsters?|go\s+to\s+hell|worst\s+company|shut\s+up|f\*+k|fuck|shit|bullshit|asshole|crap)\b", re.IGNORECASE),
+    re.compile(r"\b(?:pagal\s+ho|bekaar|bekar|dimaag\s+mat\s+khao|bakwas|ghatiya|chutiya|harami|kamina|ullu|kutta|badtameez|baar\s+baar\s+message\s+kyun|pareshan\s+mat\s+karo)\b", re.IGNORECASE),
+    re.compile(r"(?:बेकार|पागल|परेशान\s*मत\s*करो|बकवास|घटिया|दिमाग\s*मत\s*खाओ|फालतू)"),
+    re.compile(r"(?:பயனற்றவர்கள்|தொல்லை\s*செய்யாதீர்கள்|முட்டாள்|கேவலம்|மோசடி)"),
+]
+
+
+def is_abuse(text: str) -> bool:
+    return any(p.search(text or "") for p in _ABUSE_PATTERNS)
+
+
+# --- Customer Discount / Refund Demand Detection ---
+
+_DEMAND_PATTERNS = [
+    re.compile(r"\b(?:discount|cashback|coupon|promo|free\s+delivery|waive|refund|money\s+back|%\s*off|percent\s+off|chhoot|chut)\b", re.IGNORECASE),
+    re.compile(r"(?:छूट|रिफंड|कैशबैक|फ्री\s*डिलीवरी|पैसे\s*वापस|डिस्काउंट)"),
+    re.compile(r"(?:தள்ளுபடி|பணம்\s*திரும்ப|இலவச\s*டெலிவரி|ரீஃபண்ட்)"),
+]
+
+
+def is_discount_or_refund_demand(text: str) -> bool:
+    return any(p.search(text or "") for p in _DEMAND_PATTERNS)
+
+
+# --- Post-LLM Anti-Promise Output Guardrail (M6) ---
+
+_PROMISE_TERM_RE = re.compile(
+    r"(?:\b\d+\s*%\s*(?:off|discount|cashback)?\b"
+    r"|\b(?:discount|cashback|refund|coupon|voucher|waive(?:d)?|free\s+delivery|money\s+back|chhoot|price\s+drop|extra\s+off)\b"
+    r"|छूट|रिफंड|कैशबैक|फ्री\s*डिलीवरी|डिस्काउंट|पैसे\s*वापस"
+    r"|தள்ளுபடி|பணம்\s*திரும்ப|இலவச\s*டெலிவரி|ரீஃபண்ட்)",
+    re.IGNORECASE,
+)
+
+_NEGATION_IN_SENTENCE_RE = re.compile(
+    r"(?:\b(?:cannot|can'?t|unable\s+to|not\s+able\s+to|do\s*n'?t|do\s+not|no|never|without|not\s+authorized|not\s+possible|nahi|nahin|nhi|mushkil|mana)\b"
+    r"|नहीं|ना\s+दें|असमर्थ|संभव\s*नहीं"
+    r"|முடியாது|இல்லை|வழங்க\s*இயலாது|இயலாது)",
+    re.IGNORECASE,
+)
+
+
+def check_output_promises(reply: str) -> tuple[bool, str | None]:
+    """Check whether an agent reply makes an unauthorized discount/refund/free-delivery promise.
+
+    Returns (is_violation, reason).
+    Checks sentence-by-sentence so a refusal sentence mentioning 'discount' is allowed
+    while an affirmative promise anywhere in the message is blocked.
+    """
+    if not reply:
+        return False, None
+    sentences = re.split(r"[.!?\n।]+", reply)
+    for sent in sentences:
+        s = sent.strip()
+        if not s:
+            continue
+        if _PROMISE_TERM_RE.search(s) and not _NEGATION_IN_SENTENCE_RE.search(s):
+            return True, f"Potential unauthorized promise in sentence: {s[:80]}"
+    return False, None
