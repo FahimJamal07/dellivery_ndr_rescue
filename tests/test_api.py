@@ -1,0 +1,80 @@
+import httpx
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app import main as main_mod
+from app.agent import NDRRescueOrchestrator
+from app.db import build_engine, get_session, init_db
+from app.tms_client import TMSClient
+from tests.test_agent_e2e import MockTMS
+
+
+@pytest.mark.asyncio
+async def test_eval_hooks_and_ops_api_end_to_end():
+    eng = build_engine("sqlite+aiosqlite:///:memory:")
+    await init_db(eng)
+    sm = async_sessionmaker(eng, expire_on_commit=False)
+
+    mock = MockTMS()
+    tms = TMSClient(base_url="https://mock.tms", transport=httpx.MockTransport(mock.handler), backoff_base=0.01)
+    orch = NDRRescueOrchestrator(tms_client=tms)
+
+    async def override_session():
+        async with sm() as s:
+            yield s
+
+    main_mod.app.dependency_overrides[get_session] = override_session
+    main_mod.app.dependency_overrides[main_mod.get_orchestrator] = lambda: orch
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=main_mod.app), base_url="http://test") as ac:
+            # 1. Health check
+            h = await ac.get("/healthz")
+            assert h.status_code == 200 and h.json()["status"] == "ok"
+
+            # 2. Eval hook create conversation
+            cr = await ac.post("/api/eval/conversations", json={"awb": "DLV1", "tms_api_key": "k-eval"})
+            assert cr.status_code == 200
+            data = cr.json()
+            conv_id = data["conversation_id"]
+            assert len(data["messages"]) == 1
+
+            # 3. Eval hook turn 1 (propose) + turn 2 (confirm -> sync TMS write-back!)
+            t1 = await ac.post(f"/api/eval/conversations/{conv_id}/messages", json={"text": "Tomorrow evening works"})
+            assert t1.status_code == 200
+            assert mock.shipments["DLV1"]["status"] == "NDR"
+
+            t2 = await ac.post(f"/api/eval/conversations/{conv_id}/messages", json={"text": "Yes, correct"})
+            assert t2.status_code == 200
+            assert mock.shipments["DLV1"]["status"] == "REATTEMPT_SCHEDULED"
+
+            # 4. Ops Console APIs
+            m = await ac.get("/api/metrics")
+            assert m.status_code == 200
+            mj = m.json()
+            assert mj["contacted"] == 1
+            assert mj["rescued"] == 1
+            assert mj["est_freight_saved_low_inr"] == 150
+
+            detail = await ac.get(f"/api/conversations/{conv_id}")
+            assert detail.status_code == 200
+            dj = detail.json()
+            assert dj["outcome_action"] == "reattempt"
+            assert "tms_api_key_enc" not in dj  # Secret NEVER exposed!
+            assert len(dj["writeback_ledger"]) == 1
+
+            # 5. CSV export
+            csv_r = await ac.get("/api/ops/exceptions.csv")
+            assert csv_r.status_code == 200
+            assert "text/csv" in csv_r.headers["content-type"]
+
+            # 6. Brand policy API forces allow_discounts=False
+            br = await ac.put("/api/brands/boAt", json={"tone": "concise", "allowed_actions": ["reattempt", "rto"]})
+            assert br.status_code == 200
+            assert br.json()["allow_discounts"] is False
+            assert br.json()["tone"] == "concise"
+    finally:
+        main_mod.app.dependency_overrides.clear()
+        await tms.aclose()
+        await eng.dispose()

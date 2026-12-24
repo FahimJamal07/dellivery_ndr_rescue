@@ -1,0 +1,731 @@
+import csv
+import io
+import logging
+import statistics
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import desc, or_, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.agent import DEFAULT_ALLOWED_ACTIONS, NDRRescueOrchestrator, get_brand_config
+from app.config import get_settings
+from app.db import AsyncSessionLocal, get_session, init_db
+from app.llm import get_llm_service
+from app.models import (
+    BrandConfig,
+    Conversation,
+    Message,
+    TimelineEvent,
+    WritebackLedger,
+    utcnow,
+)
+from app.safety import scrub_pii_for_llm
+from app.schemas import (
+    BrandConfigUpdate,
+    EvalCreateConversationRequest,
+    EvalCreateConversationResponse,
+    EvalMessageItem,
+    EvalSendMessageRequest,
+    EvalSendMessageResponse,
+    OpsMessageRequest,
+    SimulateNdrRequest,
+    SyncRequest,
+    TakeoverRequest,
+)
+from app.security import hash_tenant_key, mask_api_key
+from app.tms_client import TMSError, get_tms_client
+
+settings = get_settings()
+
+
+class PIIRedactingFilter(logging.Filter):
+    """Ensure logs never leak raw phone numbers, emails, or UPI IDs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+            record.msg = scrub_pii_for_llm(msg)
+            record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+logging.basicConfig(
+    level=getattr(logging, settings.log_level.upper(), logging.INFO),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+for _handler in logging.getLogger().handlers:
+    _handler.addFilter(PIIRedactingFilter())
+logger = logging.getLogger("dellivery")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await init_db()
+    logger.info("Database initialized (env=%s, eval_hooks=%s)", settings.app_env, settings.eval_hooks_enabled)
+    yield
+    await get_tms_client().aclose()
+    await get_llm_service().aclose()
+
+
+app = FastAPI(
+    title="Dellivery NDR Rescue API",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+# Dev convenience only (prod serves frontend from same origin)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def get_orchestrator() -> NDRRescueOrchestrator:
+    return NDRRescueOrchestrator(tms_client=get_tms_client(), llm_service=get_llm_service())
+
+
+def _serialize_summary(c: Conversation) -> dict[str, Any]:
+    return {
+        "id": c.id,
+        "awb": c.awb,
+        "brand": c.brand,
+        "reason_code": c.reason_code,
+        "courier_remark": c.courier_remark,
+        "attempt_no": c.attempt_no,
+        "cod_amount": c.cod_amount,
+        "item_summary": c.item_summary,
+        "customer_name": c.customer_name,
+        "customer_phone_masked": c.customer_phone_masked,
+        "city": c.city,
+        "original_pincode": c.original_pincode,
+        "language": c.language,
+        "state": c.state,
+        "outcome_action": c.outcome_action,
+        "opted_out": c.opted_out,
+        "reminder_count": c.reminder_count,
+        "human_takeover": c.human_takeover,
+        "is_eval": c.is_eval,
+        "total_cost_inr": round(c.total_cost_inr or 0.0, 6),
+        "created_at": c.created_at,
+        "updated_at": c.updated_at,
+        "resolved_at": c.resolved_at,
+    }
+
+
+def _serialize_detail(c: Conversation, ledgers: list[WritebackLedger]) -> dict[str, Any]:
+    base = _serialize_summary(c)
+    base.update(
+        {
+            "pending_proposal": c.pending_proposal,
+            "outcome_payload": c.outcome_payload,
+            "payment_link": c.payment_link,
+            "total_tokens_in": c.total_tokens_in or 0,
+            "total_tokens_out": c.total_tokens_out or 0,
+            "messages": [
+                {
+                    "id": m.id,
+                    "role": m.role,
+                    "text": m.text,
+                    "language": m.language,
+                    "masked_prompt_json": m.masked_prompt_json,
+                    "provider": m.provider,
+                    "model": m.model,
+                    "tokens_in": m.tokens_in,
+                    "tokens_out": m.tokens_out,
+                    "cost_inr": round(m.cost_inr or 0.0, 6),
+                    "latency_ms": m.latency_ms,
+                    "guardrail_triggered": m.guardrail_triggered,
+                    "guardrail_reason": m.guardrail_reason,
+                    "created_at": m.created_at,
+                }
+                for m in c.messages
+            ],
+            "timeline_events": [
+                {
+                    "id": e.id,
+                    "awb": e.awb,
+                    "event_type": e.event_type,
+                    "summary": e.summary,
+                    "details_json": e.details_json,
+                    "created_at": e.created_at,
+                }
+                for e in c.timeline_events
+            ],
+            "writeback_ledger": [
+                {
+                    "idempotency_key": l.idempotency_key,
+                    "action": l.action,
+                    "payload_json": l.payload_json,
+                    "status": l.status,
+                    "http_status": l.http_status,
+                    "attempts": l.attempts,
+                    "reconciled": l.reconciled,
+                    "last_error": l.last_error,
+                    "updated_at": l.updated_at,
+                }
+                for l in ledgers
+            ],
+        }
+    )
+    return base
+
+
+# --- Health & Config ---
+
+
+@app.get("/healthz")
+async def healthz() -> dict[str, str]:
+    """Fast DB-free liveness check (safe for frequent keep-alive pings)."""
+    return {"status": "ok"}
+
+
+@app.get("/readyz")
+async def readyz(session: AsyncSession = Depends(get_session)) -> dict[str, str]:
+    await session.execute(text("SELECT 1"))
+    return {"status": "ready"}
+
+
+@app.get("/api/config/status")
+async def config_status() -> dict[str, Any]:
+    s = get_settings()
+    return {
+        "eval_hooks_enabled": s.eval_hooks_enabled,
+        "gemini_configured": bool(s.gemini_api_key.strip()),
+        "gemini_models": s.gemini_model_list,
+        "default_tms_configured": bool(s.default_tms_api_key.strip()),
+        "default_tms_key_masked": mask_api_key(s.default_tms_api_key) if s.default_tms_api_key.strip() else None,
+        "tms_base_url": s.tms_base_url,
+        "tms_rpm_limit": s.tms_rpm_limit,
+        "database_dialect": "postgresql" if "postgres" in s.async_database_url else "sqlite",
+    }
+
+
+# --- EXACT Automated Eval Hooks (gated by EVAL_HOOKS_ENABLED) ---
+
+
+def _require_eval_hooks() -> None:
+    if not get_settings().eval_hooks_enabled:
+        raise HTTPException(status_code=403, detail="Eval hooks are disabled (EVAL_HOOKS_ENABLED=false)")
+
+
+@app.post("/api/eval/conversations", response_model=EvalCreateConversationResponse)
+async def eval_create_conversation(
+    body: EvalCreateConversationRequest,
+    session: AsyncSession = Depends(get_session),
+    orch: NDRRescueOrchestrator = Depends(get_orchestrator),
+) -> EvalCreateConversationResponse:
+    _require_eval_hooks()
+    try:
+        conv, replies = await orch.start_conversation(
+            session,
+            awb=body.awb.strip(),
+            tms_api_key=body.tms_api_key.strip(),
+            is_eval=True,
+        )
+        await session.commit()
+    except TMSError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=502, detail=f"TMS error while starting conversation: {exc}") from exc
+
+    return EvalCreateConversationResponse(
+        conversation_id=conv.id,
+        messages=[EvalMessageItem(text=t) for t in replies],
+    )
+
+
+@app.post("/api/eval/conversations/{conversation_id}/messages", response_model=EvalSendMessageResponse)
+async def eval_send_message(
+    conversation_id: str,
+    body: EvalSendMessageRequest,
+    session: AsyncSession = Depends(get_session),
+    orch: NDRRescueOrchestrator = Depends(get_orchestrator),
+) -> EvalSendMessageResponse:
+    _require_eval_hooks()
+    conv = await session.get(Conversation, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    replies = await orch.handle_customer_message(session, conv=conv, text=body.text)
+    await session.commit()
+    return EvalSendMessageResponse(messages=[EvalMessageItem(text=t) for t in replies])
+
+
+# --- Simulator Endpoints (works regardless of EVAL_HOOKS_ENABLED) ---
+
+
+@app.post("/api/simulator/start")
+async def simulator_start(
+    body: SimulateNdrRequest,
+    session: AsyncSession = Depends(get_session),
+    orch: NDRRescueOrchestrator = Depends(get_orchestrator),
+) -> dict[str, Any]:
+    api_key = (body.tms_api_key or get_settings().default_tms_api_key).strip()
+    if not api_key:
+        raise HTTPException(status_code=400, detail="Provide tms_api_key or set DEFAULT_TMS_API_KEY")
+
+    try:
+        ndr = await get_tms_client().create_sandbox_ndr(
+            api_key,
+            reason_code=body.reason_code,
+            language=body.language,
+            customer_name=body.customer_name,
+        )
+        conv, replies = await orch.start_conversation(
+            session,
+            awb=ndr["awb"],
+            tms_api_key=api_key,
+            is_eval=False,
+            ndr_snapshot=ndr,
+        )
+        await session.commit()
+    except TMSError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=502, detail=f"TMS error: {exc}") from exc
+
+    return {
+        "conversation_id": conv.id,
+        "awb": conv.awb,
+        "reason_code": conv.reason_code,
+        "brand": conv.brand,
+        "messages": [{"text": t} for t in replies],
+    }
+
+
+@app.post("/api/simulator/{conversation_id}/message")
+async def simulator_message(
+    conversation_id: str,
+    body: EvalSendMessageRequest,
+    session: AsyncSession = Depends(get_session),
+    orch: NDRRescueOrchestrator = Depends(get_orchestrator),
+) -> dict[str, Any]:
+    conv = await session.get(Conversation, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    replies = await orch.handle_customer_message(session, conv=conv, text=body.text)
+    await session.commit()
+    return {
+        "conversation_id": conv.id,
+        "state": conv.state,
+        "outcome_action": conv.outcome_action,
+        "opted_out": conv.opted_out,
+        "messages": [{"text": t} for t in replies],
+    }
+
+
+# --- TMS Polling Sync & Webhook Ingestion ---
+
+
+@app.post("/api/tms/sync")
+async def tms_sync(
+    body: SyncRequest,
+    session: AsyncSession = Depends(get_session),
+    orch: NDRRescueOrchestrator = Depends(get_orchestrator),
+) -> dict[str, Any]:
+    api_key = (body.tms_api_key or get_settings().default_tms_api_key).strip()
+    if not api_key:
+        raise HTTPException(status_code=400, detail="Provide tms_api_key or set DEFAULT_TMS_API_KEY")
+
+    tenant_hash = hash_tenant_key(api_key)
+    try:
+        ndrs = await get_tms_client().list_ndrs(
+            api_key,
+            status="open",
+            max_pages=body.max_pages,
+            per_page=body.per_page,
+            priority=False,
+        )
+    except TMSError as exc:
+        raise HTTPException(status_code=502, detail=f"TMS sync failed: {exc}") from exc
+
+    created = 0
+    skipped = 0
+    for ndr in ndrs:
+        awb = ndr.get("awb")
+        if not awb:
+            continue
+        existing = (
+            await session.execute(
+                select(Conversation.id).where(
+                    Conversation.tenant_key_hash == tenant_hash,
+                    Conversation.awb == awb,
+                )
+            )
+        ).first()
+        if existing is not None:
+            skipped += 1
+            continue
+        if body.create_conversations:
+            await orch.start_conversation(
+                session,
+                awb=awb,
+                tms_api_key=api_key,
+                is_eval=False,
+                ndr_snapshot=ndr,
+            )
+            created += 1
+
+    await session.commit()
+    return {"fetched": len(ndrs), "created": created, "skipped_existing": skipped}
+
+
+@app.post("/webhooks/tms")
+async def tms_webhook(
+    request: Request,
+    x_tms_api_key: Optional[str] = Header(default=None),
+    session: AsyncSession = Depends(get_session),
+    orch: NDRRescueOrchestrator = Depends(get_orchestrator),
+) -> dict[str, Any]:
+    """Receive ndr.created webhook events idempotently (supplements polling)."""
+    payload = await request.json()
+    ndr = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
+    awb = (ndr or {}).get("awb") if isinstance(ndr, dict) else None
+    if not awb:
+        return {"accepted": False, "reason": "No awb in payload"}
+
+    api_key = (x_tms_api_key or get_settings().default_tms_api_key).strip()
+    if not api_key:
+        raise HTTPException(status_code=400, detail="Missing X-TMS-API-Key or DEFAULT_TMS_API_KEY")
+
+    tenant_hash = hash_tenant_key(api_key)
+    existing = (
+        await session.execute(
+            select(Conversation.id).where(
+                Conversation.tenant_key_hash == tenant_hash,
+                Conversation.awb == awb,
+            )
+        )
+    ).first()
+    if existing is not None:
+        return {"accepted": True, "deduped": True, "conversation_id": existing[0]}
+
+    conv, _ = await orch.start_conversation(session, awb=awb, tms_api_key=api_key, is_eval=False, ndr_snapshot=ndr)
+    await session.commit()
+    return {"accepted": True, "deduped": False, "conversation_id": conv.id}
+
+
+# --- Ops Console Endpoints (M5) ---
+
+
+@app.get("/api/conversations")
+async def list_conversations(
+    state: Optional[str] = None,
+    brand: Optional[str] = None,
+    reason_code: Optional[str] = None,
+    language: Optional[str] = None,
+    outcome_action: Optional[str] = None,
+    q: Optional[str] = None,
+    include_eval: bool = True,
+    limit: int = Query(default=100, ge=1, le=500),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    stmt = select(Conversation).order_by(desc(Conversation.updated_at)).limit(limit)
+    if state:
+        stmt = stmt.where(Conversation.state == state)
+    if brand:
+        stmt = stmt.where(Conversation.brand == brand)
+    if reason_code:
+        stmt = stmt.where(Conversation.reason_code == reason_code)
+    if language:
+        stmt = stmt.where(Conversation.language == language)
+    if outcome_action:
+        stmt = stmt.where(Conversation.outcome_action == outcome_action)
+    if not include_eval:
+        stmt = stmt.where(Conversation.is_eval.is_(False))
+    if q:
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Conversation.awb.ilike(like),
+                Conversation.customer_name.ilike(like),
+                Conversation.brand.ilike(like),
+                Conversation.city.ilike(like),
+            )
+        )
+
+    rows = (await session.execute(stmt)).scalars().all()
+    return {"items": [_serialize_summary(c) for c in rows], "count": len(rows)}
+
+
+@app.get("/api/conversations/{conversation_id}")
+async def get_conversation(
+    conversation_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    stmt = (
+        select(Conversation)
+        .options(selectinload(Conversation.messages), selectinload(Conversation.timeline_events))
+        .where(Conversation.id == conversation_id)
+    )
+    conv = (await session.execute(stmt)).scalar_one_or_none()
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    ledgers = (
+        await session.execute(
+            select(WritebackLedger)
+            .where(WritebackLedger.conversation_id == conversation_id)
+            .order_by(WritebackLedger.id)
+        )
+    ).scalars().all()
+    return _serialize_detail(conv, list(ledgers))
+
+
+@app.post("/api/conversations/{conversation_id}/takeover")
+async def toggle_takeover(
+    conversation_id: str,
+    body: TakeoverRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    conv = await session.get(Conversation, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    conv.human_takeover = body.enabled
+    if body.enabled:
+        conv.state = "HUMAN_TAKEOVER"
+        summary = "Human ops agent took over conversation (AI paused)"
+    else:
+        if conv.opted_out:
+            conv.state = "OPTED_OUT"
+        elif conv.outcome_action:
+            conv.state = "RESOLVED"
+        else:
+            conv.state = "AWAITING_REPLY"
+        summary = "Conversation returned to AI orchestrator"
+
+    session.add(
+        TimelineEvent(
+            conversation_id=conv.id,
+            awb=conv.awb,
+            event_type="HUMAN_TAKEOVER_ON" if body.enabled else "HUMAN_TAKEOVER_OFF",
+            summary=summary,
+        )
+    )
+    await session.commit()
+    return {"id": conv.id, "human_takeover": conv.human_takeover, "state": conv.state}
+
+
+@app.post("/api/conversations/{conversation_id}/ops-message")
+async def send_ops_message(
+    conversation_id: str,
+    body: OpsMessageRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    conv = await session.get(Conversation, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    if conv.opted_out or conv.state == "OPTED_OUT":
+        raise HTTPException(status_code=409, detail="Customer opted out — outbound messaging is legally blocked")
+
+    conv.human_takeover = True
+    conv.state = "HUMAN_TAKEOVER"
+    msg = Message(
+        conversation_id=conv.id,
+        role="human_ops",
+        text=body.text.strip(),
+        language=conv.language,
+        provider="human_ops",
+        model="gurugram-desk",
+    )
+    session.add(msg)
+    conv.last_agent_at = utcnow()
+    session.add(
+        TimelineEvent(
+            conversation_id=conv.id,
+            awb=conv.awb,
+            event_type="HUMAN_OPS_REPLY",
+            summary="Ops agent sent manual reply",
+        )
+    )
+    await session.commit()
+    return {"status": "sent", "conversation_id": conv.id, "message_id": msg.id}
+
+
+@app.post("/api/conversations/{conversation_id}/reminder")
+async def trigger_reminder(
+    conversation_id: str,
+    session: AsyncSession = Depends(get_session),
+    orch: NDRRescueOrchestrator = Depends(get_orchestrator),
+) -> dict[str, Any]:
+    conv = await session.get(Conversation, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    res = await orch.send_reminder(session, conv)
+    await session.commit()
+    return res
+
+
+@app.get("/api/metrics")
+async def ops_metrics(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
+    convs = (await session.execute(select(Conversation))).scalars().all()
+    guardrail_blocks = (
+        await session.execute(select(Message.id).where(Message.guardrail_triggered.is_(True)))
+    ).all()
+
+    total = len(convs)
+    rescued_actions = {"reattempt", "address_update", "prepaid"}
+    rescued = [c for c in convs if c.outcome_action in rescued_actions]
+    rto_confirmed = [c for c in convs if c.outcome_action == "rto"]
+    opted_out = [c for c in convs if c.opted_out or c.state == "OPTED_OUT"]
+    handed_to_ops = [c for c in convs if c.state == "HANDED_TO_OPS"]
+    closed_polite = [c for c in convs if c.state == "CLOSED_POLITE"]
+    resolved = [c for c in convs if c.state == "RESOLVED"]
+
+    ttr_minutes = []
+    for c in resolved:
+        if c.resolved_at and c.created_at:
+            dt = (c.resolved_at - c.created_at).total_seconds() / 60.0
+            if dt >= 0:
+                ttr_minutes.append(dt)
+
+    total_cost_inr = sum(c.total_cost_inr or 0.0 for c in convs)
+    cost_per_rescued = (total_cost_inr / len(rescued)) if rescued else 0.0
+
+    by_reason: dict[str, int] = {}
+    by_language: dict[str, int] = {}
+    by_brand: dict[str, dict[str, int]] = {}
+    for c in convs:
+        by_reason[c.reason_code] = by_reason.get(c.reason_code, 0) + 1
+        by_language[c.language] = by_language.get(c.language, 0) + 1
+        b = by_brand.setdefault(c.brand, {"total": 0, "rescued": 0, "rto": 0})
+        b["total"] += 1
+        if c.outcome_action in rescued_actions:
+            b["rescued"] += 1
+        elif c.outcome_action == "rto":
+            b["rto"] += 1
+
+    return {
+        "contacted": total,
+        "resolved": len(resolved),
+        "rescued": len(rescued),
+        "rescued_pct": round((len(rescued) / total) * 100, 1) if total else 0.0,
+        "rto_confirmed": len(rto_confirmed),
+        "opted_out": len(opted_out),
+        "handed_to_ops": len(handed_to_ops),
+        "closed_polite": len(closed_polite),
+        "active": total - len(resolved) - len(opted_out) - len(closed_polite) - len(handed_to_ops),
+        "median_ttr_minutes": round(statistics.median(ttr_minutes), 2) if ttr_minutes else 0.0,
+        "total_cost_inr": round(total_cost_inr, 4),
+        "cost_per_rescued_inr": round(cost_per_rescued, 4),
+        "cost_target_inr": 10.0,
+        "est_freight_saved_low_inr": len(rescued) * 150,
+        "est_freight_saved_high_inr": len(rescued) * 200,
+        "guardrail_blocks": len(guardrail_blocks),
+        "by_reason": by_reason,
+        "by_language": by_language,
+        "by_brand": by_brand,
+        "tms_reliability": get_tms_client().metrics.snapshot(),
+    }
+
+
+@app.get("/api/ops/exceptions.csv")
+async def export_exceptions_csv(session: AsyncSession = Depends(get_session)) -> StreamingResponse:
+    """Spreadsheet bridge for the 40-person Gurugram NDR desk (masked phones only)."""
+    stmt = (
+        select(Conversation)
+        .where(
+            or_(
+                Conversation.state == "HANDED_TO_OPS",
+                Conversation.state == "HUMAN_TAKEOVER",
+                Conversation.state == "REMINDED",
+            )
+        )
+        .order_by(desc(Conversation.updated_at))
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["conversation_id", "awb", "brand", "reason_code", "attempt_no", "cod_amount", "city", "language", "state", "reminder_count", "phone_masked", "updated_at"])
+    for c in rows:
+        writer.writerow([
+            c.id, c.awb, c.brand, c.reason_code, c.attempt_no, c.cod_amount,
+            c.city, c.language, c.state, c.reminder_count, c.customer_phone_masked,
+            c.updated_at.isoformat() if c.updated_at else "",
+        ])
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="dellivery_ndr_exceptions.csv"'},
+    )
+
+
+# --- Brand Policy Config Endpoints (G2) ---
+
+
+@app.get("/api/brands")
+async def list_brands(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
+    rows = (await session.execute(select(BrandConfig).order_by(BrandConfig.brand))).scalars().all()
+    return {
+        "brands": [
+            {
+                "brand": b.brand,
+                "tone": b.tone,
+                "allowed_actions": b.allowed_actions,
+                "default_language": b.default_language,
+                "ops_contact": b.ops_contact,
+                "allow_discounts": False,  # Hard policy invariant
+            }
+            for b in rows
+        ]
+    }
+
+
+@app.put("/api/brands/{brand}")
+async def update_brand(
+    brand: str,
+    body: BrandConfigUpdate,
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    cfg = await get_brand_config(session, brand)
+    if body.tone is not None:
+        cfg.tone = body.tone
+    if body.allowed_actions is not None:
+        cfg.allowed_actions = list(body.allowed_actions) or list(DEFAULT_ALLOWED_ACTIONS)
+    if body.default_language is not None:
+        cfg.default_language = body.default_language
+    if body.ops_contact is not None:
+        cfg.ops_contact = body.ops_contact.strip()
+    cfg.allow_discounts = False  # Never allow discounts via config
+    await session.commit()
+    return {
+        "brand": cfg.brand,
+        "tone": cfg.tone,
+        "allowed_actions": cfg.allowed_actions,
+        "default_language": cfg.default_language,
+        "ops_contact": cfg.ops_contact,
+        "allow_discounts": False,
+    }
+
+
+# --- Serve React Static Bundle (single-origin production deploy) ---
+
+_DIST_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if _DIST_DIR.exists():
+    assets_dir = _DIST_DIR / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    async def serve_spa(full_path: str):
+        if full_path.startswith("api/") or full_path.startswith("webhooks/"):
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        candidate = _DIST_DIR / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(str(candidate))
+        return FileResponse(str(_DIST_DIR / "index.html"))
