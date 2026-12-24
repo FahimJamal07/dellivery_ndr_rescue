@@ -3,6 +3,7 @@ import io
 import logging
 import statistics
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -43,6 +44,17 @@ from app.security import hash_tenant_key, mask_api_key
 from app.tms_client import TMSError, get_tms_client
 
 settings = get_settings()
+
+# Lightweight runtime status for Ops Console background activity visibility
+_runtime_state: dict[str, Any] = {
+    "started_at": datetime.now(timezone.utc),
+    "last_sync_at": None,
+    "last_sync_result": None,
+    "last_webhook_at": None,
+    "sync_in_progress": False,
+    "total_sync_runs": 0,
+    "total_webhook_events": 0,
+}
 
 
 class PIIRedactingFilter(logging.Filter):
@@ -200,6 +212,7 @@ async def readyz(session: AsyncSession = Depends(get_session)) -> dict[str, str]
 @app.get("/api/config/status")
 async def config_status() -> dict[str, Any]:
     s = get_settings()
+    uptime_s = int((datetime.now(timezone.utc) - _runtime_state["started_at"]).total_seconds())
     return {
         "eval_hooks_enabled": s.eval_hooks_enabled,
         "gemini_configured": bool(s.gemini_api_key.strip()),
@@ -209,6 +222,17 @@ async def config_status() -> dict[str, Any]:
         "tms_base_url": s.tms_base_url,
         "tms_rpm_limit": s.tms_rpm_limit,
         "database_dialect": "postgresql" if "postgres" in s.async_database_url else "sqlite",
+        "auto_poll_interval_seconds": s.auto_poll_interval_seconds,
+        "background_status": {
+            "uptime_seconds": uptime_s,
+            "sync_in_progress": _runtime_state["sync_in_progress"],
+            "last_sync_at": _runtime_state["last_sync_at"].isoformat() if _runtime_state["last_sync_at"] else None,
+            "last_sync_result": _runtime_state["last_sync_result"],
+            "total_sync_runs": _runtime_state["total_sync_runs"],
+            "last_webhook_at": _runtime_state["last_webhook_at"].isoformat() if _runtime_state["last_webhook_at"] else None,
+            "total_webhook_events": _runtime_state["total_webhook_events"],
+            "active_in_flight": 0,
+        },
     }
 
 
@@ -339,6 +363,7 @@ async def tms_sync(
         raise HTTPException(status_code=400, detail="Provide tms_api_key or set DEFAULT_TMS_API_KEY")
 
     tenant_hash = hash_tenant_key(api_key)
+    _runtime_state["sync_in_progress"] = True
     try:
         ndrs = await get_tms_client().list_ndrs(
             api_key,
@@ -348,37 +373,45 @@ async def tms_sync(
             priority=False,
         )
     except TMSError as exc:
+        _runtime_state["sync_in_progress"] = False
         raise HTTPException(status_code=502, detail=f"TMS sync failed: {exc}") from exc
 
     created = 0
     skipped = 0
-    for ndr in ndrs:
-        awb = ndr.get("awb")
-        if not awb:
-            continue
-        existing = (
-            await session.execute(
-                select(Conversation.id).where(
-                    Conversation.tenant_key_hash == tenant_hash,
-                    Conversation.awb == awb,
+    try:
+        for ndr in ndrs:
+            awb = ndr.get("awb")
+            if not awb:
+                continue
+            existing = (
+                await session.execute(
+                    select(Conversation.id).where(
+                        Conversation.tenant_key_hash == tenant_hash,
+                        Conversation.awb == awb,
+                    )
                 )
-            )
-        ).first()
-        if existing is not None:
-            skipped += 1
-            continue
-        if body.create_conversations:
-            await orch.start_conversation(
-                session,
-                awb=awb,
-                tms_api_key=api_key,
-                is_eval=False,
-                ndr_snapshot=ndr,
-            )
-            created += 1
+            ).first()
+            if existing is not None:
+                skipped += 1
+                continue
+            if body.create_conversations:
+                await orch.start_conversation(
+                    session,
+                    awb=awb,
+                    tms_api_key=api_key,
+                    is_eval=False,
+                    ndr_snapshot=ndr,
+                )
+                created += 1
 
-    await session.commit()
-    return {"fetched": len(ndrs), "created": created, "skipped_existing": skipped}
+        await session.commit()
+        summary = {"fetched": len(ndrs), "created": created, "skipped_existing": skipped}
+        _runtime_state["last_sync_at"] = datetime.now(timezone.utc)
+        _runtime_state["last_sync_result"] = summary
+        _runtime_state["total_sync_runs"] += 1
+        return summary
+    finally:
+        _runtime_state["sync_in_progress"] = False
 
 
 @app.post("/webhooks/tms")
@@ -413,6 +446,8 @@ async def tms_webhook(
 
     conv, _ = await orch.start_conversation(session, awb=awb, tms_api_key=api_key, is_eval=False, ndr_snapshot=ndr)
     await session.commit()
+    _runtime_state["last_webhook_at"] = datetime.now(timezone.utc)
+    _runtime_state["total_webhook_events"] += 1
     return {"accepted": True, "deduped": False, "conversation_id": conv.id}
 
 
@@ -629,6 +664,17 @@ async def ops_metrics(session: AsyncSession = Depends(get_session)) -> dict[str,
         "by_language": by_language,
         "by_brand": by_brand,
         "tms_reliability": get_tms_client().metrics.snapshot(),
+        "background_status": {
+            "uptime_seconds": int((datetime.now(timezone.utc) - _runtime_state["started_at"]).total_seconds()),
+            "sync_in_progress": _runtime_state["sync_in_progress"],
+            "last_sync_at": _runtime_state["last_sync_at"].isoformat() if _runtime_state["last_sync_at"] else None,
+            "last_sync_result": _runtime_state["last_sync_result"],
+            "total_sync_runs": _runtime_state["total_sync_runs"],
+            "last_webhook_at": _runtime_state["last_webhook_at"].isoformat() if _runtime_state["last_webhook_at"] else None,
+            "total_webhook_events": _runtime_state["total_webhook_events"],
+            "auto_poll_interval_seconds": get_settings().auto_poll_interval_seconds,
+        },
+        "server_time": datetime.now(timezone.utc).isoformat(),
     }
 
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   Bell,
   Download,
   Eye,
@@ -13,8 +14,18 @@ import { api } from '../api';
 import type { ConversationDetail, ConversationSummary, OpsMetrics } from '../types';
 
 interface Props {
+  isActive?: boolean;
   focusConvId?: string | null;
   onFocusConsumed?: () => void;
+}
+
+function fmtUptime(sec: number): string {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
 }
 
 function stateBadgeClass(state: string): string {
@@ -30,7 +41,7 @@ function fmtTime(iso?: string | null): string {
   return new Date(iso).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
 }
 
-export function OpsConsole({ focusConvId, onFocusConsumed }: Props) {
+export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed }: Props) {
   const [metrics, setMetrics] = useState<OpsMetrics | null>(null);
   const [items, setItems] = useState<ConversationSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -40,6 +51,9 @@ export function OpsConsole({ focusConvId, onFocusConsumed }: Props) {
   const [opsText, setOpsText] = useState('');
   const [syncKey, setSyncKey] = useState('');
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
+  const [pollCount, setPollCount] = useState(0);
   const [notice, setNotice] = useState<{ msg: string; error?: boolean } | null>(null);
 
   const [filters, setFilters] = useState({
@@ -50,10 +64,13 @@ export function OpsConsole({ focusConvId, onFocusConsumed }: Props) {
   });
 
   const refreshAll = useCallback(async () => {
+    setRefreshing(true);
     try {
       const [m, list] = await Promise.all([api.getMetrics(), api.listConversations(filters)]);
       setMetrics(m);
       setItems(list.items);
+      setLastRefreshedAt(new Date());
+      setPollCount((c) => c + 1);
       if (focusConvId) {
         setSelectedId(focusConvId);
         onFocusConsumed?.();
@@ -62,6 +79,8 @@ export function OpsConsole({ focusConvId, onFocusConsumed }: Props) {
       }
     } catch (e) {
       setNotice({ msg: e instanceof Error ? e.message : 'Failed to load data', error: true });
+    } finally {
+      setRefreshing(false);
     }
   }, [filters, focusConvId, onFocusConsumed, selectedId]);
 
@@ -75,14 +94,15 @@ export function OpsConsole({ focusConvId, onFocusConsumed }: Props) {
   }, []);
 
   useEffect(() => {
+    if (!isActive) return;
     refreshAll();
-    const timer = setInterval(refreshAll, 10000);
+    const timer = setInterval(refreshAll, 5000);
     return () => clearInterval(timer);
-  }, [refreshAll]);
+  }, [isActive, refreshAll]);
 
   useEffect(() => {
-    if (selectedId) loadDetail(selectedId);
-  }, [selectedId, loadDetail]);
+    if (isActive && selectedId) loadDetail(selectedId);
+  }, [isActive, selectedId, lastRefreshedAt, loadDetail]);
 
   const handleSync = async () => {
     setBusy(true);
@@ -157,6 +177,54 @@ export function OpsConsole({ focusConvId, onFocusConsumed }: Props) {
     <>
       {metrics && (
         <>
+          <div className="live-strip">
+            <div className="rel-items">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--ink)', fontWeight: 600 }}>
+                <span className={`live-dot ${busy || metrics.background_status?.sync_in_progress ? 'busy' : ''}`} />
+                {metrics.background_status?.sync_in_progress
+                  ? 'TMS SYNCING...'
+                  : refreshing
+                    ? 'REFRESHING...'
+                    : 'LIVE'}
+              </span>
+              <span>
+                <Activity size={11} style={{ verticalAlign: 'middle', marginRight: 3 }} />
+                Auto-refresh: <strong>5s</strong> (tick #{pollCount})
+              </span>
+              <span>
+                Last update: <strong>{lastRefreshedAt ? lastRefreshedAt.toLocaleTimeString('en-IN') : '—'}</strong>
+              </span>
+              {metrics.background_status && (
+                <>
+                  <span>
+                    Server uptime: <strong>{fmtUptime(metrics.background_status.uptime_seconds)}</strong>
+                  </span>
+                  <span>
+                    TMS Poller:{' '}
+                    <strong>
+                      {metrics.background_status.auto_poll_interval_seconds > 0
+                        ? `every ${metrics.background_status.auto_poll_interval_seconds}s`
+                        : 'Manual + Webhook Ready'}
+                    </strong>
+                    {metrics.background_status.last_sync_at && (
+                      <>
+                        {' '}(last {fmtTime(metrics.background_status.last_sync_at)}:{' '}
+                        +{metrics.background_status.last_sync_result?.created ?? 0} new)
+                      </>
+                    )}
+                  </span>
+                  <span>
+                    Webhooks: <strong>{metrics.background_status.total_webhook_events}</strong>
+                  </span>
+                </>
+              )}
+            </div>
+            <button className="btn" style={{ padding: '4px 9px' }} onClick={refreshAll} disabled={refreshing}>
+              <RefreshCw size={12} className={refreshing ? 'spin' : ''} />
+              {refreshing ? 'Refreshing' : 'Refresh Now'}
+            </button>
+          </div>
+
           <div className="kpi-grid">
             <div className="kpi-card">
               <div className="kpi-label">Contacted</div>

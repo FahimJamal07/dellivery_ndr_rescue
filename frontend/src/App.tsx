@@ -73,10 +73,25 @@ export default function App() {
         </div>
       </header>
 
+      {/* Keep all tabs mounted so switching between Simulator & Ops Console NEVER resets state */}
       <main className="page-wrap">
-        {tab === 'ops' && <OpsConsole focusConvId={focusConvId} onFocusConsumed={() => setFocusConvId(null)} />}
-        {tab === 'simulator' && <Simulator onInspectInOps={jumpToOps} defaultTmsConfigured={Boolean(config?.default_tms_configured)} />}
-        {tab === 'brands' && <BrandSettings />}
+        <div style={{ display: tab === 'ops' ? 'contents' : 'none' }}>
+          <OpsConsole
+            isActive={tab === 'ops'}
+            focusConvId={focusConvId}
+            onFocusConsumed={() => setFocusConvId(null)}
+          />
+        </div>
+        <div style={{ display: tab === 'simulator' ? 'contents' : 'none' }}>
+          <Simulator
+            isActive={tab === 'simulator'}
+            onInspectInOps={jumpToOps}
+            defaultTmsConfigured={Boolean(config?.default_tms_configured)}
+          />
+        </div>
+        <div style={{ display: tab === 'brands' ? 'contents' : 'none' }}>
+          <BrandSettings />
+        </div>
       </main>
     </div>
   );

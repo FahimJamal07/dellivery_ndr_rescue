@@ -73,6 +73,17 @@ export interface ConversationDetail extends ConversationSummary {
   writeback_ledger: WritebackEntry[];
 }
 
+export interface BackgroundStatus {
+  uptime_seconds: number;
+  sync_in_progress: boolean;
+  last_sync_at?: string | null;
+  last_sync_result?: { fetched: number; created: number; skipped_existing: number } | null;
+  total_sync_runs: number;
+  last_webhook_at?: string | null;
+  total_webhook_events: number;
+  auto_poll_interval_seconds: number;
+}
+
 export interface OpsMetrics {
   contacted: number;
   resolved: number;
@@ -102,6 +113,8 @@ export interface OpsMetrics {
     ledger_hits: number;
     double_bookings_prevented: number;
   };
+  background_status?: BackgroundStatus;
+  server_time?: string;
 }
 
 export interface BrandConfig {
@@ -122,4 +135,6 @@ export interface ConfigStatus {
   tms_base_url: string;
   tms_rpm_limit: number;
   database_dialect: string;
+  auto_poll_interval_seconds?: number;
+  background_status?: BackgroundStatus;
 }

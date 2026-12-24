@@ -1,16 +1,20 @@
-import { useState } from 'react';
-import { ExternalLink, Play, Send } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { ExternalLink, Play, RotateCcw, Send } from 'lucide-react';
 import { api } from '../api';
 
 interface Props {
+  isActive?: boolean;
   defaultTmsConfigured: boolean;
   onInspectInOps: (convId: string) => void;
 }
 
 interface SimMsg {
-  role: 'customer' | 'agent';
+  role: 'customer' | 'agent' | 'human_ops';
   text: string;
 }
+
+const STORAGE_CONV_KEY = 'ndr_sim_active_conv_id';
+const STORAGE_TMS_KEY = 'ndr_sim_tms_key';
 
 const QUICK_REPLIES = [
   { label: 'EN: Tomorrow evening', text: 'I was travelling. Deliver tomorrow in the evening please' },
@@ -27,22 +31,68 @@ const QUICK_REPLIES = [
   { label: 'STOP (Opt-out)', text: 'STOP' },
 ];
 
-export function Simulator({ defaultTmsConfigured, onInspectInOps }: Props) {
-  const [tmsKey, setTmsKey] = useState('');
+export function Simulator({ isActive = true, defaultTmsConfigured, onInspectInOps }: Props) {
+  const [tmsKey, setTmsKey] = useState(() => sessionStorage.getItem(STORAGE_TMS_KEY) || '');
   const [reasonCode, setReasonCode] = useState('CUSTOMER_NOT_REACHABLE');
   const [language, setLanguage] = useState('');
   const [customerName, setCustomerName] = useState('Demo Customer');
 
-  const [convId, setConvId] = useState<string | null>(null);
+  const [convId, setConvId] = useState<string | null>(() => localStorage.getItem(STORAGE_CONV_KEY));
   const [awb, setAwb] = useState<string | null>(null);
   const [brand, setBrand] = useState<string | null>(null);
   const [state, setState] = useState<string>('IDLE');
   const [outcome, setOutcome] = useState<string | null>(null);
+  const [paymentLink, setPaymentLink] = useState<string | null>(null);
   const [optedOut, setOptedOut] = useState(false);
   const [messages, setMessages] = useState<SimMsg[]>([]);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Persist TMS key for current tab session only
+  useEffect(() => {
+    if (tmsKey.trim()) {
+      sessionStorage.setItem(STORAGE_TMS_KEY, tmsKey.trim());
+    }
+  }, [tmsKey]);
+
+  // Hydrate & sync active conversation from backend whenever returning to tab or reloading page
+  const syncConversation = useCallback(async (id: string) => {
+    try {
+      const detail = await api.getConversation(id);
+      setAwb(detail.awb);
+      setBrand(detail.brand);
+      setState(detail.state);
+      setOutcome(detail.outcome_action || null);
+      setOptedOut(detail.opted_out);
+      setPaymentLink(detail.payment_link || null);
+      setMessages(
+        detail.messages
+          .filter((m) => m.role === 'customer' || m.role === 'agent' || m.role === 'human_ops')
+          .map((m) => ({ role: m.role as SimMsg['role'], text: m.text }))
+      );
+    } catch {
+      // Stale conv ID (e.g., DB reset) -> clear cleanly
+      localStorage.removeItem(STORAGE_CONV_KEY);
+      setConvId(null);
+      setMessages([]);
+      setAwb(null);
+      setBrand(null);
+      setState('IDLE');
+      setOutcome(null);
+      setOptedOut(false);
+      setPaymentLink(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isActive && convId) {
+      syncConversation(convId);
+    }
+  }, [isActive, convId, syncConversation]);
+
+  const isTerminalLocked =
+    state === 'RESOLVED' || state === 'CLOSED_POLITE';
 
   const start = async () => {
     setBusy(true);
@@ -54,11 +104,13 @@ export function Simulator({ defaultTmsConfigured, onInspectInOps }: Props) {
         language: language || undefined,
         customer_name: customerName.trim() || 'Demo Customer',
       });
+      localStorage.setItem(STORAGE_CONV_KEY, res.conversation_id);
       setConvId(res.conversation_id);
       setAwb(res.awb);
       setBrand(res.brand);
       setState('AWAITING_REPLY');
       setOutcome(null);
+      setPaymentLink(null);
       setOptedOut(false);
       setMessages(res.messages.map((m) => ({ role: 'agent', text: m.text })));
     } catch (e) {
@@ -68,9 +120,23 @@ export function Simulator({ defaultTmsConfigured, onInspectInOps }: Props) {
     }
   };
 
+  const resetChat = () => {
+    localStorage.removeItem(STORAGE_CONV_KEY);
+    setConvId(null);
+    setAwb(null);
+    setBrand(null);
+    setState('IDLE');
+    setOutcome(null);
+    setPaymentLink(null);
+    setOptedOut(false);
+    setMessages([]);
+    setDraft('');
+    setError(null);
+  };
+
   const send = async (textOverride?: string) => {
     const text = (textOverride ?? draft).trim();
-    if (!convId || !text) return;
+    if (!convId || !text || isTerminalLocked) return;
     setBusy(true);
     setError(null);
     setMessages((prev) => [...prev, { role: 'customer', text }]);
@@ -86,6 +152,8 @@ export function Simulator({ defaultTmsConfigured, onInspectInOps }: Props) {
           ...res.messages.map((m) => ({ role: 'agent' as const, text: m.text })),
         ]);
       }
+      // Pull full server snapshot so payment_link / timeline stay 100% in sync
+      await syncConversation(convId);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Message failed');
     } finally {
@@ -98,7 +166,7 @@ export function Simulator({ defaultTmsConfigured, onInspectInOps }: Props) {
       <section className="panel" style={{ padding: 16, gap: 12 }}>
         <div style={{ fontWeight: 700, fontSize: 15 }}>Start Real Sandbox NDR</div>
         <div className="tl-time">
-          Creates a live shipment in the Dellivery TMS sandbox via <code>POST /v1/sandbox/ndr</code> and runs the full agent + synchronous write-back pipeline.
+          Creates a live shipment in the Dellivery TMS sandbox via <code>POST /v1/sandbox/ndr</code> and runs the full agent + synchronous write-back pipeline. Your active chat stays synced across tabs &amp; page refreshes.
         </div>
 
         <div>
@@ -144,18 +212,27 @@ export function Simulator({ defaultTmsConfigured, onInspectInOps }: Props) {
           </div>
         </div>
 
-        <button className="btn btn-primary" disabled={busy} onClick={start} style={{ justifyContent: 'center' }}>
-          <Play size={14} />
-          Create NDR & Start Chat
-        </button>
+        <div className="btn-row">
+          <button className="btn btn-primary" disabled={busy} onClick={start} style={{ flex: 1, justifyContent: 'center' }}>
+            <Play size={14} />
+            Create New NDR &amp; Start Chat
+          </button>
+          {convId && (
+            <button className="btn" disabled={busy} onClick={resetChat} title="Clear active chat view">
+              <RotateCcw size={13} />
+            </button>
+          )}
+        </div>
 
         {error && <div className="toast error">{error}</div>}
 
         {convId && (
           <div className="ledger-card">
             <div className="queue-top">
-              <strong>{awb} · {brand}</strong>
-              <span className="badge indigo">{state}</span>
+              <strong>{awb || convId} · {brand}</strong>
+              <span className={`badge ${state === 'RESOLVED' ? 'emerald' : optedOut ? 'rose' : 'indigo'}`}>
+                {state}
+              </span>
             </div>
             <div className="tl-time" style={{ marginTop: 4 }}>
               Outcome: <strong>{outcome || 'pending'}</strong> · Opted out: {optedOut ? 'Yes' : 'No'}
@@ -166,19 +243,22 @@ export function Simulator({ defaultTmsConfigured, onInspectInOps }: Props) {
               onClick={() => onInspectInOps(convId)}
             >
               <ExternalLink size={12} />
-              Open X-Ray & Timeline in Ops Console
+              Open X-Ray &amp; Timeline in Ops Console
             </button>
           </div>
         )}
 
         <div>
-          <div className="kpi-label">Quick Multilingual & Edge-Case Replies</div>
+          <div className="kpi-label">
+            Quick Multilingual &amp; Edge-Case Replies
+            {isTerminalLocked && ' (locked — conversation completed)'}
+          </div>
           <div className="chip-grid">
             {QUICK_REPLIES.map((q) => (
               <button
                 key={q.label}
                 className="chip"
-                disabled={!convId || busy}
+                disabled={!convId || busy || isTerminalLocked || optedOut}
                 onClick={() => send(q.text)}
               >
                 {q.label}
@@ -201,9 +281,34 @@ export function Simulator({ defaultTmsConfigured, onInspectInOps }: Props) {
         </div>
 
         <div className="chat-scroll">
+          {state === 'RESOLVED' && (
+            <div className="state-banner">
+              ✓ Outcome <strong>{outcome}</strong> committed synchronously to TMS. Confirmation locked so it can&apos;t be double-submitted.
+              {paymentLink && (
+                <div style={{ marginTop: 3 }}>
+                  Payment link: <strong>{paymentLink}</strong>
+                </div>
+              )}
+            </div>
+          )}
+          {state === 'CLOSED_POLITE' && (
+            <div className="state-banner warn">
+              Conversation closed politely (no TMS write-back). Start a new NDR to continue testing.
+            </div>
+          )}
+          {optedOut && (
+            <div className="state-banner rose">
+              Customer opted out (STOP). You may send a test message below to verify the AI stays completely silent.
+            </div>
+          )}
+          {state === 'HUMAN_TAKEOVER' && (
+            <div className="state-banner warn">
+              Human ops takeover active — AI is paused while the Gurugram desk replies from Ops Console.
+            </div>
+          )}
           {messages.length === 0 ? (
             <div className="empty-state">
-              Click <strong>Create NDR & Start Chat</strong> to simulate a real failed COD delivery.
+              Click <strong>Create New NDR &amp; Start Chat</strong> to simulate a real failed COD delivery.
             </div>
           ) : (
             messages.map((m, idx) => (
@@ -220,18 +325,20 @@ export function Simulator({ defaultTmsConfigured, onInspectInOps }: Props) {
             placeholder={
               !convId
                 ? 'Start a simulation first...'
-                : optedOut
-                  ? 'Opted out (test sending again — AI stays silent!)'
-                  : 'Type customer reply in EN, Hinglish, Hindi, or Tamil...'
+                : isTerminalLocked
+                  ? `Completed (${state}) — click Create New NDR to test another`
+                  : optedOut
+                    ? 'Opted out (test sending again — AI stays silent!)'
+                    : 'Type customer reply in EN, Hinglish, Hindi, or Tamil...'
             }
-            disabled={!convId || busy}
+            disabled={!convId || busy || isTerminalLocked}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && send()}
           />
           <button
             className="btn btn-primary"
-            disabled={!convId || busy || !draft.trim()}
+            disabled={!convId || busy || isTerminalLocked || !draft.trim()}
             onClick={() => send()}
           >
             <Send size={13} />
