@@ -32,8 +32,8 @@ class Settings(BaseSettings):
 
     # LLM (Gemini REST API)
     gemini_api_key: str = ""
-    gemini_models: str = "gemini-2.5-flash-lite,gemini-2.5-flash,gemini-2.0-flash"
-    llm_timeout_seconds: float = 15.0
+    gemini_models: str = "gemini-3.1-flash-lite,gemini-flash-lite-latest,gemini-2.5-flash,gemini-flash-latest"
+    llm_timeout_seconds: float = 6.0
     llm_temperature: float = 0.1
     usd_to_inr: float = 86.0
 

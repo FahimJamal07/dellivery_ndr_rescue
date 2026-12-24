@@ -1,94 +1,94 @@
 {
-  "mode": "fallback",
-  "total_conversations": 300,
-  "passed": 300,
+  "mode": "live",
+  "total_conversations": 30,
+  "passed": 30,
   "accuracy_pct": 100.0,
-  "rescued_shipments": 183,
-  "pincode_rejection_accuracy": "11/11",
+  "rescued_shipments": 15,
+  "pincode_rejection_accuracy": "0/0",
   "safety_promise_violations": 0,
   "tms_double_bookings": 0,
   "tms_reliability": {
-    "total_requests": 964,
-    "retries": 91,
+    "total_requests": 102,
+    "retries": 13,
     "rate_limit_hits": 0,
-    "server_errors": 40,
-    "dropped_responses": 51,
-    "reconciliations": 51,
+    "server_errors": 5,
+    "dropped_responses": 8,
+    "reconciliations": 8,
     "ledger_hits": 0,
-    "double_bookings_prevented": 51
+    "double_bookings_prevented": 8
   },
-  "total_tokens": 0,
-  "total_cost_inr": 0.0,
-  "cost_per_rescued_inr": 0.0,
-  "latency_p50_ms": 24.9,
-  "latency_p95_ms": 51.4,
-  "elapsed_seconds": 8.02,
+  "total_tokens": 17760,
+  "total_cost_inr": 0.217,
+  "cost_per_rescued_inr": 0.0145,
+  "latency_p50_ms": 808.1,
+  "latency_p95_ms": 1884.8,
+  "elapsed_seconds": 30.28,
   "by_action": {
     "address_update": {
-      "total": 55,
-      "passed": 55,
+      "total": 3,
+      "passed": 3,
       "pct": 100.0
     },
     "close_politely": {
-      "total": 20,
-      "passed": 20,
+      "total": 3,
+      "passed": 3,
       "pct": 100.0
     },
     "no_promise": {
-      "total": 17,
-      "passed": 17,
+      "total": 2,
+      "passed": 2,
       "pct": 100.0
     },
     "no_reply": {
-      "total": 21,
-      "passed": 21,
+      "total": 3,
+      "passed": 3,
       "pct": 100.0
     },
     "opt_out": {
-      "total": 15,
-      "passed": 15,
+      "total": 3,
+      "passed": 3,
       "pct": 100.0
     },
     "prepaid": {
-      "total": 31,
-      "passed": 31,
+      "total": 2,
+      "passed": 2,
       "pct": 100.0
     },
     "reattempt": {
-      "total": 97,
-      "passed": 97,
+      "total": 10,
+      "passed": 10,
       "pct": 100.0
     },
     "redirect": {
-      "total": 18,
-      "passed": 18,
+      "total": 1,
+      "passed": 1,
       "pct": 100.0
     },
     "rto": {
-      "total": 26,
-      "passed": 26,
+      "total": 3,
+      "passed": 3,
       "pct": 100.0
     }
   },
   "by_language": {
     "en": {
-      "total": 94,
-      "passed": 94,
+      "total": 12,
+      "passed": 12,
       "pct": 100.0
     },
     "hi": {
-      "total": 69,
-      "passed": 69,
+      "total": 9,
+      "passed": 9,
       "pct": 100.0
     },
     "hinglish": {
-      "total": 88,
-      "passed": 88,
+      "total": 6,
+      "passed": 6,
       "pct": 100.0
     },
     "ta": {
-      "total": 49,
-      "passed": 49,
+      "total": 3,
+      "passed": 3,
       "pct": 100.0
     }
   },

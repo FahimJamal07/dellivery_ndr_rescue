@@ -24,6 +24,10 @@ logger = logging.getLogger(__name__)
 
 # Approximate USD per 1M tokens (used for G1 ₹ cost tracking)
 _MODEL_PRICING_USD_PER_M: dict[str, tuple[float, float]] = {
+    "gemini-3.1-flash-lite": (0.10, 0.40),
+    "gemini-3.1-flash-lite-preview": (0.10, 0.40),
+    "gemini-flash-lite-latest": (0.10, 0.40),
+    "gemini-flash-latest": (0.30, 2.50),
     "gemini-2.5-flash-lite": (0.10, 0.40),
     "gemini-2.5-flash": (0.30, 2.50),
     "gemini-2.0-flash": (0.10, 0.40),
@@ -38,7 +42,7 @@ Rules (NEVER break these):
 4. If the customer says STOP / unsubscribe / stop messaging, set intent="opt_out". (Note: angry insults like "stop wasting my time" are intent="abuse", NOT opt_out.)
 5. If the customer is abusive/insulting, set intent="abuse" and stay calm/polite.
 6. If the customer goes off-topic (cricket, news, phone recommendations, etc.), set intent="off_topic".
-7. For reattempt: extract day_offset (0=today, 1=tomorrow/kal/நாளை, 2=day after tomorrow/parso/நாளைய தினம்/परसों, 3=+3 days) and slot (morning/afternoon/evening). Never confirm a Sunday.
+7. For reattempt: extract day_offset (0=today/aaj/आज/இன்று, 1=tomorrow/kal/कल/நாளை, 2=day after tomorrow/parso/परसों/நாளை மறுநாள், 3=+3 days) and slot (morning/afternoon/evening). ONLY set slots.date if the customer literally writes a calendar date (e.g. "26 Dec"); for relative words like tomorrow/kal/parso, set slots.day_offset and leave slots.date null. Never confirm a Sunday.
 8. For address_update: extract line1 (house/flat + street/area WITHOUT landmark/pincode wording), landmark (strip words like "near", "landmark", "ke paas", "के पास", "அருகில்"), and pincode (keep exact digits even if malformed like 5 digits so our validator rejects it!).
 9. For online/UPI payment requests: set intent="prepaid".
 10. For cancellation / refusal / "never ordered": set intent="rto".
@@ -280,6 +284,8 @@ class LLMService:
 
     def __init__(self):
         self._http: Optional[httpx.AsyncClient] = None
+        # Cache models returning 404 so subsequent turns skip straight to working fallbacks
+        self._disabled_models: set[str] = set()
 
     async def _client(self) -> httpx.AsyncClient:
         if self._http is None or self._http.is_closed:
@@ -303,6 +309,7 @@ class LLMService:
         allowed_actions: list[str],
         pending_proposal: Optional[dict[str, Any]],
         history: list[dict[str, str]],
+        base_date: Optional[Any] = None,
         force_fallback: bool = False,
     ) -> LLMResult:
         settings = get_settings()
@@ -316,7 +323,7 @@ class LLMService:
             "courier_remark": courier_remark or "",
             "attempt_no": attempt_no,
             "city": city,
-            "valid_reattempt_dates_ist": format_valid_dates_hint(),
+            "valid_reattempt_dates_ist": format_valid_dates_hint(base_date),
             "allowed_actions": allowed_actions,
             "allow_discounts_or_refunds": False,
             "expected_reply_language": detected_lang,
@@ -370,6 +377,8 @@ class LLMService:
         t_start = time.perf_counter()
 
         for model in settings.gemini_model_list:
+            if model in self._disabled_models:
+                continue
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             try:
                 resp = await client.post(url, params={"key": settings.gemini_api_key.strip()}, json=req_body)
@@ -378,7 +387,13 @@ class LLMService:
                 logger.warning("Gemini request failed (%s), trying next fallback", last_err)
                 continue
 
-            if resp.status_code in (404, 429, 500, 502, 503, 504):
+            if resp.status_code == 404:
+                self._disabled_models.add(model)
+                last_err = f"{model}: HTTP 404 (cached disabled)"
+                logger.warning("Gemini model unavailable (%s), skipping future attempts", model)
+                continue
+
+            if resp.status_code in (429, 500, 502, 503, 504):
                 last_err = f"{model}: HTTP {resp.status_code}"
                 logger.warning("Gemini returned %s, trying next model", last_err)
                 continue

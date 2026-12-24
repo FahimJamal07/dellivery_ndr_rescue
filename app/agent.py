@@ -382,6 +382,7 @@ class NDRRescueOrchestrator:
             allowed_actions=allowed,
             pending_proposal=conv.pending_proposal,
             history=history,
+            base_date=base_date or today_ist(),
             force_fallback=force_fallback,
         )
         dec = llm_res.decision
@@ -517,9 +518,10 @@ class NDRRescueOrchestrator:
 
         iso_date = prev_payload.get("date")
         if day_offset is not None or explicit_date is not None:
+            # Prefer relative day_offset over LLM-computed explicit_date to avoid timezone/base_date drift
             iso_date, err = resolve_reattempt_date(
                 day_offset=day_offset,
-                explicit_date=explicit_date,
+                explicit_date=None if day_offset is not None else explicit_date,
                 base_date=base_date or today_ist(),
             )
             if err == "SUNDAY":
