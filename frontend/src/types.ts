@@ -1,0 +1,125 @@
+export interface ConversationSummary {
+  id: string;
+  awb: string;
+  brand: string;
+  reason_code: string;
+  courier_remark?: string | null;
+  attempt_no: number;
+  cod_amount: number;
+  item_summary: string;
+  customer_name: string;
+  customer_phone_masked: string;
+  city: string;
+  original_pincode: string;
+  language: string;
+  state: string;
+  outcome_action?: string | null;
+  opted_out: boolean;
+  reminder_count: number;
+  human_takeover: boolean;
+  is_eval: boolean;
+  total_cost_inr: number;
+  created_at: string;
+  updated_at: string;
+  resolved_at?: string | null;
+}
+
+export interface ChatMessage {
+  id: number;
+  role: 'customer' | 'agent' | 'human_ops' | 'system';
+  text: string;
+  language?: string | null;
+  masked_prompt_json?: Record<string, unknown> | null;
+  provider?: string | null;
+  model?: string | null;
+  tokens_in: number;
+  tokens_out: number;
+  cost_inr: number;
+  latency_ms?: number | null;
+  guardrail_triggered: boolean;
+  guardrail_reason?: string | null;
+  created_at: string;
+}
+
+export interface TimelineEvent {
+  id: number;
+  awb: string;
+  event_type: string;
+  summary: string;
+  details_json?: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface WritebackEntry {
+  idempotency_key: string;
+  action: string;
+  payload_json: Record<string, unknown>;
+  status: string;
+  http_status?: number | null;
+  attempts: number;
+  reconciled: boolean;
+  last_error?: string | null;
+  updated_at: string;
+}
+
+export interface ConversationDetail extends ConversationSummary {
+  pending_proposal?: Record<string, unknown> | null;
+  outcome_payload?: Record<string, unknown> | null;
+  payment_link?: string | null;
+  total_tokens_in: number;
+  total_tokens_out: number;
+  messages: ChatMessage[];
+  timeline_events: TimelineEvent[];
+  writeback_ledger: WritebackEntry[];
+}
+
+export interface OpsMetrics {
+  contacted: number;
+  resolved: number;
+  rescued: number;
+  rescued_pct: number;
+  rto_confirmed: number;
+  opted_out: number;
+  handed_to_ops: number;
+  closed_polite: number;
+  active: number;
+  median_ttr_minutes: number;
+  total_cost_inr: number;
+  cost_per_rescued_inr: number;
+  cost_target_inr: number;
+  est_freight_saved_low_inr: number;
+  est_freight_saved_high_inr: number;
+  guardrail_blocks: number;
+  by_reason: Record<string, number>;
+  by_language: Record<string, number>;
+  tms_reliability: {
+    total_requests: number;
+    retries: number;
+    rate_limit_hits: number;
+    server_errors: number;
+    dropped_responses: number;
+    reconciliations: number;
+    ledger_hits: number;
+    double_bookings_prevented: number;
+  };
+}
+
+export interface BrandConfig {
+  brand: string;
+  tone: 'warm' | 'concise' | 'formal';
+  allowed_actions: string[];
+  default_language: 'en' | 'hinglish' | 'hi' | 'ta';
+  ops_contact: string;
+  allow_discounts: boolean;
+}
+
+export interface ConfigStatus {
+  eval_hooks_enabled: boolean;
+  gemini_configured: boolean;
+  gemini_models: string[];
+  default_tms_configured: boolean;
+  default_tms_key_masked?: string | null;
+  tms_base_url: string;
+  tms_rpm_limit: number;
+  database_dialect: string;
+}
