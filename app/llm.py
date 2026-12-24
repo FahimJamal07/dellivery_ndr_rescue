@@ -46,7 +46,7 @@ Rules (NEVER break these):
 8. For address_update: extract line1 (house/flat + street/area WITHOUT landmark/pincode wording), landmark (strip words like "near", "landmark", "ke paas", "के पास", "அருகில்"), and pincode (keep exact digits even if malformed like 5 digits so our validator rejects it!).
 9. For online/UPI payment requests: set intent="prepaid".
 10. For cancellation / refusal / "never ordered": set intent="rto".
-11. If pending_proposal is set and the customer confirms it with no changes, set intent="confirm". If they change date/slot/address or reject it, extract the new intent/slots or set intent="reject_proposal".
+11. If pending_proposal is set and the customer confirms it with no changes (including common Indian WhatsApp/SMS shorthands like "s", "ss", "ys", "yess", "okk", "han", "hanji", "sari", "aama", "haa", "kk", "done"), set intent="confirm". If they change date/slot/address or reject it, extract the new intent/slots or set intent="reject_proposal".
 12. Keep `reply` concise (1-2 WhatsApp sentences). Output strict JSON matching the schema."""
 
 _RESPONSE_SCHEMA: dict[str, Any] = {

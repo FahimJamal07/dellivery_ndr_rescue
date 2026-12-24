@@ -31,8 +31,13 @@ def test_pure_confirmation_rejects_pivots_and_compound_turns():
     assert is_pure_confirmation("हाँ, सही है") is True
     assert is_pure_confirmation("ஆம், சரி") is True
     assert is_pure_confirmation("OK") is True
+    # Common Indian WhatsApp / SMS shorthands
+    for short_yes in ("s", "ss", "SS", "ys", "yess", "okk", "kk", "han", "hanji", "sari", "aama"):
+        assert is_pure_confirmation(short_yes) is True, f"Missed shorthand: {short_yes}"
 
     # Turn-2 pivots MUST fall through to LLM, never blindly confirm!
+    assert is_pure_confirmation("ss tomorrow morning") is False
+    assert is_pure_confirmation("s but change pincode") is False
     assert is_pure_confirmation("Haan parso nahi, kal shaam bhej do") is False
     assert is_pure_confirmation("Yes but make it evening") is False
     assert is_pure_confirmation("Sorry, 400021 hai") is False

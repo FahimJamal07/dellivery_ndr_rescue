@@ -93,10 +93,14 @@ def is_opt_out(text: str) -> bool:
 _CONFIRM_EXACT = {
     "yes", "yes correct", "yes please", "correct", "ok", "okay", "ok confirm",
     "confirm", "confirmed", "right", "looks good", "go ahead", "sure", "yep",
-    "yeah", "yeah correct", "yes right", "yes confirm", "please proceed", "proceed",
-    "haan", "ha", "haan sahi hai", "ha sahi hai", "sahi hai", "haan ji", "ji haan",
+    "yup", "yeah", "yeah correct", "yes right", "yes confirm", "please proceed", "proceed",
+    "s", "ss", "y", "ys", "ya", "yess", "yesss", "okk", "okkk", "okey", "k", "kk",
+    "ohk", "done", "fine", "sounds good", "ok done", "yes done", "confirm pls", "confirm please",
+    "haan", "ha", "haa", "han", "hn", "hanji", "haaji", "ji",
+    "haan sahi hai", "ha sahi hai", "sahi hai", "haan ji", "ji haan",
     "theek hai", "thik hai", "haan theek hai", "bilkul", "confirm karo", "haan confirm",
     "haan confirm karo", "ok sahi hai", "yes sahi hai",
+    "aam", "aama", "ama", "sari", "aama sari", "aam sari", "ok sari",
     "हाँ", "हाँ सही है", "हा सही है", "जी हाँ", "सही है", "ठीक है", "हाँ ठीक है",
     "ஆம்", "ஆம் சரி", "சரி", "சரிதான்", "ஆமா சரி", "ஆமா",
 }
