@@ -345,6 +345,18 @@ def opt_out_confirmed(lang: str) -> str:
     )
 
 
+def post_resolve_ack(lang: str, awb: str) -> str:
+    return _pick(
+        {
+            "en": f"You're welcome! Your update for order {awb} is already saved in our delivery system.",
+            "hinglish": f"Shukriya! Order {awb} ka update pehle hi humare delivery system mein save ho chuka hai.",
+            "hi": f"धन्यवाद! ऑर्डर {awb} का अपडेट पहले ही हमारे डिलीवरी सिस्टम में सहेजा जा चुका है।",
+            "ta": f"நன்றி! ஆர்டர் {awb}-க்கான புதுப்பிப்பு ஏற்கனவே எங்கள் டெலிவரி அமைப்பில் சேமிக்கப்பட்டுள்ளது.",
+        },
+        lang,
+    )
+
+
 def close_politely(lang: str, ops_contact: str) -> str:
     return _pick(
         {

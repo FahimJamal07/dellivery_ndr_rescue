@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import uuid
+from collections import OrderedDict
 from datetime import date
 from typing import Any, Optional
 
@@ -24,6 +25,7 @@ from app.safety import (
     is_abuse,
     is_discount_or_refund_demand,
     is_opt_out,
+    is_pure_acknowledgement,
     is_pure_confirmation,
 )
 from app.security import decrypt_secret, encrypt_secret, hash_tenant_key, mask_phone
@@ -31,15 +33,24 @@ from app.tms_client import TMSClient, TMSError, TMSValidationError, get_tms_clie
 
 logger = logging.getLogger(__name__)
 
-# Per-conversation locks prevent concurrent turn races / double write-backs
-_conv_locks: dict[str, asyncio.Lock] = {}
+# Bounded per-conversation lock cache prevents concurrent turn races without unbounded memory growth
+_MAX_CONV_LOCKS = 2048
+_conv_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
 
 
 def _get_conv_lock(conv_id: str) -> asyncio.Lock:
     lock = _conv_locks.get(conv_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        _conv_locks[conv_id] = lock
+    if lock is not None:
+        _conv_locks.move_to_end(conv_id)
+        return lock
+    lock = asyncio.Lock()
+    _conv_locks[conv_id] = lock
+    if len(_conv_locks) > _MAX_CONV_LOCKS:
+        for k in list(_conv_locks.keys()):
+            if len(_conv_locks) <= _MAX_CONV_LOCKS:
+                break
+            if not _conv_locks[k].locked():
+                del _conv_locks[k]
     return lock
 
 
@@ -315,10 +326,15 @@ class NDRRescueOrchestrator:
             reply = await self._execute_opt_out(session, conv, api_key)
             return [reply]
 
-        # Hard Gate 4: Already terminal (resolved / closed polite) - allow opt-out above, else gentle close
+        # Hard Gate 4: Terminal closed_polite ignores further chat; resolved pure thanks stays polite (0 double-writes)
         if conv.state == "CLOSED_POLITE":
             await session.flush()
             return []
+        if conv.state == "RESOLVED" and is_pure_acknowledgement(raw):
+            reply = templates.post_resolve_ack(conv.language, conv.awb)
+            _add_message(session, conv, "agent", reply, language=conv.language, provider="template", model="ack-v1")
+            await session.flush()
+            return [reply]
 
         # Hard Gate 5: Pure unambiguous confirmation when a ready proposal is pending (0 LLM calls!)
         proposal = conv.pending_proposal or {}
@@ -537,6 +553,12 @@ class NDRRescueOrchestrator:
                 await session.flush()
                 return [reply]
             if err in ("OUT_OF_WINDOW", "INVALID"):
+                # Clear stale ready_to_confirm date so a later "ok" cannot commit an outdated slot
+                conv.pending_proposal = {
+                    "action": "reattempt",
+                    "payload": {"date": None, "slot": resolved_slot, "note": "Customer requested re-attempt"},
+                    "ready_to_confirm": False,
+                }
                 reply = templates.date_out_of_window(conv.language)
                 conv.state = "COLLECTING_DETAILS"
                 _add_message(session, conv, "agent", reply, language=conv.language, **meta)

@@ -3,6 +3,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Any, Optional
 
 import httpx
@@ -116,7 +117,7 @@ _PREPAID_RE = re.compile(
     re.IGNORECASE,
 )
 _RTO_RE = re.compile(
-    r"\b(?:never\s+ordered|didn'?t\s+order|not\s+ordered|cancel(?:\s+it)?|return(?:\s+it)?|rto|don'?t\s+want|reject|refuse|order\s+hi\s+nahi|wapas\s+le|nahi\s+chahiye)\b"
+    r"\b(?:never\s+ordered|didn'?t\s+order|not\s+ordered|cancel(?:\s+it|\s+the\s+order)?|return(?:\s+it|\s+the\s+order)?|rto|don'?t\s+want\s+(?:it|this|the\s+order|the\s+parcel|delivery)|don'?t\s+want\s*[.,!?]|reject|refuse|order\s+hi\s+nahi|wapas\s+le|nahi\s+chahiye|vendaam|vendam|venam|vaendam)\b"
     r"|अब\s*नहीं\s*चाहिए|वापस\s*ले\s*जाइए|रद्द|ऑर्डर\s*नहीं\s*किया"
     r"|ஆர்டர்\s*செய்யவில்லை|ரத்து\s*செய்யுங்கள்|வேண்டாம்|திருப்பி",
     re.IGNORECASE,
@@ -136,24 +137,93 @@ _OFF_TOPIC_RE = re.compile(
 )
 
 
+_WEEKDAY_MAP = {
+    "monday": 0, "mon": 0, "somwar": 0, "somvaar": 0, "सोमवार": 0, "திங்கள்": 0,
+    "tuesday": 1, "tue": 1, "mangalwar": 1, "mangalvaar": 1, "मंगलवार": 1, "செவ்வாய்": 1,
+    "wednesday": 2, "wed": 2, "budhwar": 2, "budhvaar": 2, "बुधवार": 2, "புதன்": 2,
+    "thursday": 3, "thu": 3, "thur": 3, "guruwar": 3, "गुरुवार": 3, "வியாழன்": 3,
+    "friday": 4, "fri": 4, "shukrawar": 4, "शुक्रवार": 4, "வெள்ளி": 4,
+    "saturday": 5, "sat": 5, "shaniwar": 5, "शनिवार": 5, "சனி": 5,
+    "sunday": 6, "sun": 6, "raviwar": 6, "ravivaar": 6, "रविवार": 6, "ஞாயிறு": 6, "ஞாயிற்றுக்கிழமை": 6,
+}
+
+_MONTH_NUM = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6,
+    "jul": 7, "july": 7, "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+
+_REJECT_PROPOSAL_RE = re.compile(
+    r"^\s*(?:no|nope|nah|nahi|nahin|nhi|wrong|incorrect|not\s+that|don'?t|change(?:\s+it)?|cancel\s+that|नहीं|गलत|இல்லை|தவறு)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_explicit_date(text: str, base_date: Optional[date] = None) -> Optional[str]:
+    """Extract ISO YYYY-MM-DD from literal dates like '2026-12-27', '27 Dec', 'Dec 27', or weekday names."""
+    iso_m = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", text)
+    if iso_m:
+        return iso_m.group(1)
+
+    start = base_date or date.today()
+    dm = re.search(
+        r"\b(\d{1,2})\s*(?:st|nd|rd|th)?\s*(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b",
+        text,
+        re.IGNORECASE,
+    )
+    if not dm:
+        dm_rev = re.search(
+            r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?\b",
+            text,
+            re.IGNORECASE,
+        )
+        if dm_rev:
+            mon_s, day_s = dm_rev.group(1).lower(), dm_rev.group(2)
+        else:
+            mon_s = day_s = None
+    else:
+        day_s, mon_s = dm.group(1), dm.group(2).lower()
+
+    if day_s and mon_s:
+        try:
+            cand = date(start.year, _MONTH_NUM[mon_s], int(day_s))
+            if (cand - start).days < -180:
+                cand = date(start.year + 1, _MONTH_NUM[mon_s], int(day_s))
+            return cand.isoformat()
+        except ValueError:
+            pass
+
+    tl = text.lower()
+    for token, wd in _WEEKDAY_MAP.items():
+        if token.isascii():
+            matched = bool(re.search(rf"\b{re.escape(token)}\b", tl))
+        else:
+            matched = token in text
+        if matched:
+            delta = (wd - start.weekday()) % 7
+            return (start + timedelta(days=delta)).isoformat()
+    return None
+
+
 def _extract_day_offset(text: str) -> Optional[int]:
     tl = text.lower()
-    if any(k in tl for k in ["day after tomorrow", "parso", "parson", "परसों", "நாளைய தினம்", "நாளை மறுநாள்"]):
+    if any(k in tl for k in ["day after tomorrow", "parso", "parson", "परसों", "நாளைய தினம்", "நாளை மறுநாள்", "naalai marunaal"]):
         return 2
-    if any(k in tl for k in ["tomorrow", "kal", "कल", "நாளை"]):
+    if any(k in tl for k in ["tomorrow", "kal", "कल", "நாளை", "naalai"]):
         return 1
-    if any(k in tl for k in ["today", "aaj", "आज", "இன்று"]):
+    if any(k in tl for k in ["today", "aaj", "आज", "இன்று", "inniku"]):
         return 0
     return None
 
 
 def _extract_slot(text: str) -> Optional[str]:
     tl = text.lower()
-    if any(k in tl for k in ["morning", "subah", "सुबह", "காலை"]):
+    if any(k in tl for k in ["morning", "subah", "सुबह", "காலை", "kaalai"]):
         return "morning"
-    if any(k in tl for k in ["afternoon", "dopahar", "dopehar", "दोपहर", "மதியம்"]):
+    if any(k in tl for k in ["afternoon", "dopahar", "dopehar", "दोपहर", "மதியம்", "mathiyam"]):
         return "afternoon"
-    if any(k in tl for k in ["evening", "shaam", "sham", "शाम", "மாலை"]):
+    if any(k in tl for k in ["evening", "shaam", "sham", "शाम", "மாலை", "maalai"]):
         return "evening"
     return None
 
@@ -228,6 +298,7 @@ def deterministic_fallback_parse(
     current_language: str,
     has_pending_proposal: bool,
     pending_action: Optional[str] = None,
+    base_date: Optional[date] = None,
 ) -> LLMDecision:
     lang = detect_language(customer_text, fallback=current_language)
 
@@ -267,14 +338,18 @@ def deterministic_fallback_parse(
         )
 
     day_offset = _extract_day_offset(customer_text)
+    explicit_date = _extract_explicit_date(customer_text, base_date=base_date) if day_offset is None else None
     slot = _extract_slot(customer_text)
-    if day_offset is not None or slot is not None:
+    if day_offset is not None or explicit_date is not None or slot is not None:
         return LLMDecision(
             language=lang,
             intent="reattempt",
-            slots=ExtractedSlots(day_offset=day_offset, slot=slot),
+            slots=ExtractedSlots(day_offset=day_offset, date=explicit_date, slot=slot),
             confidence=0.85,
         )
+
+    if has_pending_proposal and _REJECT_PROPOSAL_RE.search(customer_text):
+        return LLMDecision(language=lang, intent="reject_proposal", confidence=0.85)
 
     return LLMDecision(language=lang, intent="clarify", confidence=0.4)
 
@@ -345,6 +420,7 @@ class LLMService:
                 current_language=detected_lang,
                 has_pending_proposal=bool(pending_proposal and pending_proposal.get("ready_to_confirm")),
                 pending_action=(pending_proposal or {}).get("action"),
+                base_date=base_date,
             )
             return LLMResult(
                 decision=decision,
@@ -381,7 +457,12 @@ class LLMService:
                 continue
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             try:
-                resp = await client.post(url, params={"key": settings.gemini_api_key.strip()}, json=req_body)
+                # Pass API key via header (never query param) so httpx INFO logs cannot leak it
+                resp = await client.post(
+                    url,
+                    headers={"x-goog-api-key": settings.gemini_api_key.strip()},
+                    json=req_body,
+                )
             except (httpx.TimeoutException, httpx.NetworkError) as exc:
                 last_err = f"{model}: {type(exc).__name__}"
                 logger.warning("Gemini request failed (%s), trying next fallback", last_err)
@@ -433,6 +514,7 @@ class LLMService:
             current_language=detected_lang,
             has_pending_proposal=bool(pending_proposal and pending_proposal.get("ready_to_confirm")),
             pending_action=(pending_proposal or {}).get("action"),
+            base_date=base_date,
         )
         return LLMResult(
             decision=decision,

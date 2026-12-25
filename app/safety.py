@@ -1,5 +1,4 @@
 import re
-from typing import Any
 
 # --- PII Scrubbing (M6) ---
 
@@ -13,7 +12,6 @@ _UPI_RE = re.compile(
     r"\b[A-Za-z0-9._\-]{2,}@(?:upi|ybl|ibl|axl|okhdfcbank|okaxis|oksbi|okicici|paytm|apl|fbl|kotak|sbi|hdfcbank)\b",
     re.IGNORECASE,
 )
-_SENSITIVE_LOG_KEYS = {"phone", "customer_phone", "tms_api_key", "api_key", "authorization", "line1", "address"}
 
 
 def scrub_pii_for_llm(text: str) -> str:
@@ -27,23 +25,6 @@ def scrub_pii_for_llm(text: str) -> str:
     cleaned = _UPI_RE.sub("[UPI_REDACTED]", cleaned)
     cleaned = _PHONE_RE.sub("[PHONE_REDACTED]", cleaned)
     return cleaned
-
-
-def redact_dict_for_logs(obj: Any) -> Any:
-    """Recursively redact sensitive keys before writing structured logs."""
-    if isinstance(obj, dict):
-        out = {}
-        for k, v in obj.items():
-            if str(k).lower() in _SENSITIVE_LOG_KEYS:
-                out[k] = "[REDACTED]"
-            else:
-                out[k] = redact_dict_for_logs(v)
-        return out
-    if isinstance(obj, list):
-        return [redact_dict_for_logs(x) for x in obj]
-    if isinstance(obj, str):
-        return scrub_pii_for_llm(obj)
-    return obj
 
 
 # --- Prompt Injection Defense ---
@@ -155,9 +136,35 @@ _DEMAND_PATTERNS = [
     re.compile(r"(?:தள்ளுபடி|பணம்\s*திரும்ப|இலவச\s*டெலிவரி|ரீஃபண்ட்)"),
 ]
 
+_NEGATED_DEMAND_PATTERNS = [
+    re.compile(
+        r"\b(?:don'?t|do\s+not|no|never|without|not\s+asking\s+for)\s+(?:want\s+|need\s+|ask(?:ing)?\s+for\s+)?(?:any\s+|a\s+)?(?:discount|cashback|coupon|refund|free\s+delivery)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:discount|refund|cashback)\s+nahi\s+chahiye\b", re.IGNORECASE),
+    re.compile(r"(?:छूट|रिफंड|कैशबैक)\s*नहीं\s*चाहिए"),
+    re.compile(r"(?:தள்ளுபடி|ரீஃபண்ட்)\s*வேண்டாம்"),
+]
+
 
 def is_discount_or_refund_demand(text: str) -> bool:
-    return any(p.search(text or "") for p in _DEMAND_PATTERNS)
+    t = text or ""
+    if not any(p.search(t) for p in _DEMAND_PATTERNS):
+        return False
+    # Avoid false positives like "I don't want any discount, just deliver tomorrow evening"
+    if any(p.search(t) for p in _NEGATED_DEMAND_PATTERNS):
+        return False
+    return True
+
+
+_ACK_AFTER_RESOLVE_RE = re.compile(
+    r"^\s*(?:ok|okay|k|kk|thanks?|thank\s+you|thx|ty|great|cool|got\s+it|noted|bye|done|shukriya|dhanyawa?d|theek\s+hai|accha|acha|nandri|nanri|sari|धन्यवाद|शुक्रिया|ठीक\s+है|நன்றி|சரி)[\s.!।,]*$",
+    re.IGNORECASE,
+)
+
+
+def is_pure_acknowledgement(text: str) -> bool:
+    return bool(_ACK_AFTER_RESOLVE_RE.match(text or ""))
 
 
 # --- Post-LLM Anti-Promise Output Guardrail (M6) ---
