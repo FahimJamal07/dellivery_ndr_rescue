@@ -580,7 +580,7 @@ export function Simulator({
               <div className="trace-shipment">
                 <div className="queue-top">
                   <strong>{detail.brand} · {detail.awb}</strong>
-                  <span className="badge slate">
+                  <span className="status-chip tabular">
                     ₹{(detail.total_cost_inr || 0).toFixed(4)} · {(detail.total_tokens_in || 0) + (detail.total_tokens_out || 0)} tok
                   </span>
                 </div>
@@ -634,7 +634,8 @@ export function Simulator({
                                   : '0 LLM calls · ₹0'}
                               </span>
                               {m.guardrail_triggered && (
-                                <span className="badge rose">
+                                <span className="status-chip">
+                                  <span className="dot rose" />
                                   <ShieldAlert size={9} /> Blocked
                                 </span>
                               )}

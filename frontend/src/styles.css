@@ -107,10 +107,10 @@ textarea {
   color: var(--ink);
   padding: 0 20px;
   height: 48px;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
-  gap: 20px;
+  gap: 16px;
   border-bottom: 1px solid var(--border);
   position: sticky;
   top: 0;
@@ -123,6 +123,7 @@ textarea {
   gap: 9px;
   font-size: 13.5px;
   letter-spacing: -0.015em;
+  justify-self: start;
 }
 
 .brand-mark-svg {
@@ -145,7 +146,7 @@ textarea {
 }
 
 .brand-wordmark strong {
-  font-weight: 650;
+  font-weight: 600;
   color: var(--ink);
 }
 
@@ -207,6 +208,7 @@ textarea {
   display: flex;
   gap: 8px;
   align-items: center;
+  justify-self: end;
 }
 
 .sys-status {
@@ -329,7 +331,7 @@ textarea {
 .btn-lg {
   padding: 8px 14px;
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 500;
 }
 
 .btn-primary {
@@ -495,7 +497,7 @@ textarea {
 .overview-wrap {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .hero-panel {
@@ -514,7 +516,7 @@ textarea {
 }
 
 .hero-left {
-  padding: 28px 30px;
+  padding: 22px 26px;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -526,13 +528,13 @@ textarea {
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--muted);
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .hero-title {
-  margin: 0 0 10px;
-  font-size: 27px;
-  font-weight: 650;
+  margin: 0 0 8px;
+  font-size: 26px;
+  font-weight: 600;
   line-height: 1.18;
   letter-spacing: -0.028em;
   color: var(--ink);
@@ -540,9 +542,9 @@ textarea {
 }
 
 .hero-sub {
-  margin: 0 0 20px;
-  font-size: 13.5px;
-  line-height: 1.55;
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.52;
   color: var(--ink-secondary);
   max-width: 560px;
 }
@@ -571,11 +573,11 @@ textarea {
 
 .proof-cell {
   background: var(--surface-subtle);
-  padding: 22px 22px;
+  padding: 16px 20px;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
 }
 
 .proof-label {
@@ -585,8 +587,8 @@ textarea {
 }
 
 .proof-val {
-  font-size: 23px;
-  font-weight: 650;
+  font-size: 22px;
+  font-weight: 600;
   letter-spacing: -0.025em;
   color: var(--ink);
   line-height: 1.2;
@@ -609,7 +611,7 @@ textarea {
 }
 
 .section-head {
-  padding: 13px 18px;
+  padding: 10px 16px;
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   justify-content: space-between;
@@ -647,10 +649,10 @@ textarea {
 
 .flow-cell {
   background: var(--surface);
-  padding: 16px 16px 14px;
+  padding: 13px 15px 12px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .flow-step-top {
@@ -706,18 +708,18 @@ textarea {
 
 .safeguard-list {
   list-style: none;
-  padding: 6px 18px 14px;
+  padding: 2px 16px 6px;
   margin: 0;
 }
 
 .safeguard-list li {
   display: flex;
-  gap: 10px;
+  gap: 9px;
   align-items: flex-start;
-  padding: 9px 0;
+  padding: 8px 0;
   border-bottom: 1px solid var(--border-subtle);
-  font-size: 12.5px;
-  line-height: 1.45;
+  font-size: 12px;
+  line-height: 1.42;
   color: var(--ink-secondary);
 }
 
@@ -738,11 +740,11 @@ textarea {
 
 .guide-row {
   display: grid;
-  grid-template-columns: 28px 1fr 16px;
-  gap: 12px;
+  grid-template-columns: 26px 1fr 16px;
+  gap: 10px;
   align-items: center;
   text-align: left;
-  padding: 13px 18px;
+  padding: 10px 16px;
   border: none;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface);
@@ -1450,7 +1452,7 @@ textarea {
 
 .ops-kpi-val {
   font-size: 18px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.15;
   color: var(--ink);
@@ -2017,7 +2019,7 @@ textarea {
 }
 
 .drawer-title {
-  font-weight: 650;
+  font-weight: 600;
   font-size: 15px;
   letter-spacing: -0.015em;
 }
@@ -2075,7 +2077,7 @@ textarea {
 .settings-title {
   margin: 0;
   font-size: 18px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--ink);
 }
@@ -2162,4 +2164,19 @@ textarea {
   border-color: var(--emerald-border);
   color: var(--emerald);
   font-weight: 600;
+}
+
+@media (max-width: 780px) {
+  .topbar {
+    grid-template-columns: auto 1fr;
+    height: auto;
+    padding: 8px 14px;
+  }
+  .status-pills {
+    display: none;
+  }
+  .nav-tabs {
+    justify-self: end;
+    overflow-x: auto;
+  }
 }

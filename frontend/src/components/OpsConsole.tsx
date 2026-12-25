@@ -603,7 +603,8 @@ export function OpsConsole({
               </div>
             )}
             {detail && isDetailTerminal && (
-              <span className={`badge ${stateBadgeClass(detail.state)}`}>
+              <span className="status-chip">
+                <span className={`dot ${stateBadgeClass(detail.state)}`} />
                 {labelState(detail.state)}
               </span>
             )}
@@ -685,7 +686,8 @@ export function OpsConsole({
                       <div className="bubble-meta">
                         <span>{isCust ? 'Customer' : isOps ? 'Ops desk' : m.provider === 'gemini' ? 'AI agent' : 'Template'}</span>
                         {m.guardrail_triggered && (
-                          <span className="badge rose">
+                          <span className="status-chip">
+                            <span className="dot rose" />
                             <ShieldAlert size={10} /> Guardrail
                           </span>
                         )}
@@ -770,7 +772,8 @@ export function OpsConsole({
                     <div key={l.idempotency_key} className="ledger-card">
                       <div className="queue-top">
                         <strong>{labelAction(l.action)}</strong>
-                        <span className={`badge ${l.reconciled ? 'indigo' : l.status === 'COMMITTED' ? 'emerald' : 'rose'}`}>
+                        <span className="status-chip">
+                          <span className={`dot ${l.reconciled ? 'indigo' : l.status === 'COMMITTED' ? 'emerald' : 'rose'}`} />
                           {l.reconciled ? 'Reconciled' : l.status === 'COMMITTED' ? 'Committed' : l.status}
                         </span>
                       </div>

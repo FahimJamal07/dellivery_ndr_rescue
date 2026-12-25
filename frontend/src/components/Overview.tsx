@@ -44,7 +44,7 @@ const FLOW_STAGES = [
     icon: Check,
     title: 'Confirm & Validate',
     desc: 'Live pincode serviceability & IST Sunday checks before asking for confirmation.',
-    meta: 'Today–+3d · no Sundays',
+    meta: 'Today to +3d · no Sundays',
   },
   {
     num: '05',
