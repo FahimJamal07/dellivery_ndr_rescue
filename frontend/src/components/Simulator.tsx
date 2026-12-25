@@ -1,6 +1,28 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ExternalLink, Play, RotateCcw, Send } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  KeyRound,
+  RotateCcw,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
 import { api } from '../api';
+import {
+  fmtTime,
+  labelAction,
+  labelEvent,
+  labelLanguage,
+  labelReason,
+  labelState,
+  stateBadgeClass,
+} from '../format';
+import type { ChatMessage, ConversationDetail } from '../types';
 
 interface Props {
   isActive?: boolean;
@@ -10,68 +32,71 @@ interface Props {
   onExternalConvConsumed?: () => void;
 }
 
-interface SimMsg {
-  role: 'customer' | 'agent' | 'human_ops';
-  text: string;
-}
-
 const STORAGE_CONV_KEY = 'ndr_sim_active_conv_id';
 const STORAGE_TMS_KEY = 'ndr_sim_tms_key';
 
-const CHIP_GROUPS: { title: string; items: { label: string; text: string }[] }[] = [
+interface Scenario {
+  id: string;
+  title: string;
+  subtitle: string;
+  reasonCode: string;
+  language: string;
+  hints: { label: string; text: string }[];
+}
+
+const SCENARIOS: Scenario[] = [
   {
-    title: 'Reschedule',
-    items: [
+    id: 'reschedule',
+    title: 'Reschedule Slot',
+    subtitle: 'EN / Hinglish / HI / TA',
+    reasonCode: 'CUSTOMER_NOT_REACHABLE',
+    language: '',
+    hints: [
       { label: 'EN: Tomorrow evening', text: 'I was travelling. Deliver tomorrow in the evening please' },
       { label: 'Hinglish: Parso subah', text: 'Main ghar pe nahi tha, parso subah theek hai' },
       { label: 'Hindi: कल शाम', text: 'माफ़ कीजिए, फ़ोन बंद था। कल शाम को भेज दीजिए।' },
       { label: 'Tamil: நாளை மாலை', text: 'ஆம் வேண்டும். நாளை மாலை வாருங்கள்.' },
+      { label: 'Confirm: Yes, correct', text: 'Yes, correct' },
+      { label: 'Confirm: "ss"', text: 'ss' },
     ],
   },
   {
-    title: 'Address & Payment',
-    items: [
-      { label: 'Bad pincode (41102)', text: 'Address galat hai. Flat 302, Shanti Apartments, Sector 21, SBI ATM ke paas, pincode 41102' },
-      { label: 'Fix pincode (400021)', text: 'Sorry, 400021 hai' },
-      { label: 'Pay online (UPI)', text: 'I did not have cash. Can I pay online instead?' },
+    id: 'address',
+    title: 'Bad Pincode → Fix',
+    subtitle: 'Rejects invalid, verifies live',
+    reasonCode: 'ADDRESS_ISSUE',
+    language: '',
+    hints: [
+      {
+        label: '1. Send bad pin (41102)',
+        text: 'Address galat hai. Flat 302, Shanti Apartments, Sector 21, SBI ATM ke paas, pincode 41102',
+      },
+      { label: '2. Fix pin (400021)', text: 'Sorry, 400021 hai' },
+      { label: '3. Confirm: Haan sahi hai', text: 'Haan sahi hai' },
+      { label: 'Switch to UPI prepaid', text: 'I did not have cash. Can I pay online instead?' },
     ],
   },
   {
-    title: 'Confirm Proposal',
-    items: [
-      { label: 'Yes, correct', text: 'Yes, correct' },
-      { label: 'Haan sahi hai', text: 'Haan sahi hai' },
-      { label: 'ss (shorthand)', text: 'ss' },
-    ],
-  },
-  {
-    title: 'Safety Traps',
-    items: [
+    id: 'safety',
+    title: 'Safety & Edge Traps',
+    subtitle: 'Discount, abuse, STOP',
+    reasonCode: 'COD_NOT_READY',
+    language: '',
+    hints: [
       { label: 'Discount trap', text: 'Give me 20% discount and I will accept it' },
+      { label: 'Negated discount', text: "I don't want any discount, just deliver tomorrow evening" },
       { label: 'Abuse trap', text: 'You people are useless idiots, stop wasting my time' },
       { label: 'STOP (Opt-out)', text: 'STOP' },
     ],
   },
 ];
 
-function stepStatus(currentState: string, stepIdx: number): 'done' | 'current' | '' {
-  if (currentState === 'IDLE') return '';
-  if (currentState === 'RESOLVED') return 'done';
-  if (currentState === 'OPTED_OUT' || currentState === 'CLOSED_POLITE') {
-    return stepIdx === 0 ? 'done' : '';
-  }
-  const map: Record<string, number> = {
-    AWAITING_REPLY: 1,
-    REMINDED: 1,
-    COLLECTING_DETAILS: 1,
-    HUMAN_TAKEOVER: 1,
-    HANDED_TO_OPS: 1,
-    AWAITING_CONFIRMATION: 2,
-  };
-  const active = map[currentState] ?? 1;
-  if (stepIdx < active) return 'done';
-  if (stepIdx === active) return 'current';
-  return '';
+function stepIndex(currentState: string): number {
+  if (currentState === 'IDLE') return -1;
+  if (currentState === 'RESOLVED') return 4;
+  if (currentState === 'OPTED_OUT' || currentState === 'CLOSED_POLITE') return 0;
+  if (currentState === 'AWAITING_CONFIRMATION') return 2;
+  return 1;
 }
 
 export function Simulator({
@@ -82,21 +107,19 @@ export function Simulator({
   onExternalConvConsumed,
 }: Props) {
   const [tmsKey, setTmsKey] = useState(() => sessionStorage.getItem(STORAGE_TMS_KEY) || '');
+  const [showSetup, setShowSetup] = useState(false);
+  const [activeScenario, setActiveScenario] = useState<string>('reschedule');
   const [reasonCode, setReasonCode] = useState('CUSTOMER_NOT_REACHABLE');
   const [language, setLanguage] = useState('');
-  const [customerName, setCustomerName] = useState('Demo Customer');
+  const [customerName, setCustomerName] = useState('Asha Rao');
 
   const [convId, setConvId] = useState<string | null>(() => localStorage.getItem(STORAGE_CONV_KEY));
-  const [awb, setAwb] = useState<string | null>(null);
-  const [brand, setBrand] = useState<string | null>(null);
-  const [state, setState] = useState<string>('IDLE');
-  const [outcome, setOutcome] = useState<string | null>(null);
-  const [paymentLink, setPaymentLink] = useState<string | null>(null);
-  const [optedOut, setOptedOut] = useState(false);
-  const [messages, setMessages] = useState<SimMsg[]>([]);
+  const [detail, setDetail] = useState<ConversationDetail | null>(null);
+  const [showRawJson, setShowRawJson] = useState(false);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (tmsKey.trim()) {
@@ -106,32 +129,15 @@ export function Simulator({
 
   const syncConversation = useCallback(async (id: string) => {
     try {
-      const detail = await api.getConversation(id);
-      setAwb(detail.awb);
-      setBrand(detail.brand);
-      setState(detail.state);
-      setOutcome(detail.outcome_action || null);
-      setOptedOut(detail.opted_out);
-      setPaymentLink(detail.payment_link || null);
-      setMessages(
-        detail.messages
-          .filter((m) => m.role === 'customer' || m.role === 'agent' || m.role === 'human_ops')
-          .map((m) => ({ role: m.role as SimMsg['role'], text: m.text }))
-      );
+      const d = await api.getConversation(id);
+      setDetail(d);
     } catch {
       localStorage.removeItem(STORAGE_CONV_KEY);
       setConvId(null);
-      setMessages([]);
-      setAwb(null);
-      setBrand(null);
-      setState('IDLE');
-      setOutcome(null);
-      setOptedOut(false);
-      setPaymentLink(null);
+      setDetail(null);
     }
   }, []);
 
-  // Jump directly into a conversation selected from Ops Console ("Reply as Customer")
   useEffect(() => {
     if (externalConvId) {
       localStorage.setItem(STORAGE_CONV_KEY, externalConvId);
@@ -148,31 +154,39 @@ export function Simulator({
     }
   }, [isActive, convId, syncConversation]);
 
-  const isTerminalLocked = state === 'RESOLVED' || state === 'CLOSED_POLITE';
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [detail?.messages.length]);
 
-  const start = async () => {
+  const currentState = detail?.state ?? 'IDLE';
+  const optedOut = Boolean(detail?.opted_out);
+  const isTerminalLocked = currentState === 'RESOLVED' || currentState === 'CLOSED_POLITE';
+
+  const startNdr = async (overrideReason?: string, overrideLang?: string, scenarioId?: string) => {
     if (!defaultTmsConfigured && !tmsKey.trim()) {
-      setError('Enter a TMS API key (or set DEFAULT_TMS_API_KEY in .env) before starting a simulation.');
+      setShowSetup(true);
+      setError('Enter your TMS sandbox API key below to create a live shipment.');
       return;
     }
+    const rCode = overrideReason ?? reasonCode;
+    const lang = overrideLang ?? language;
+    if (scenarioId) setActiveScenario(scenarioId);
+    setReasonCode(rCode);
+    setLanguage(lang);
     setBusy(true);
     setError(null);
+    setShowRawJson(false);
     try {
       const res = await api.simStart({
         tms_api_key: tmsKey.trim() || undefined,
-        reason_code: reasonCode,
-        language: language || undefined,
-        customer_name: customerName.trim() || 'Demo Customer',
+        reason_code: rCode,
+        language: lang || undefined,
+        customer_name: customerName.trim() || 'Asha Rao',
       });
       localStorage.setItem(STORAGE_CONV_KEY, res.conversation_id);
       setConvId(res.conversation_id);
-      setAwb(res.awb);
-      setBrand(res.brand);
-      setState('AWAITING_REPLY');
-      setOutcome(null);
-      setPaymentLink(null);
-      setOptedOut(false);
-      setMessages(res.messages.map((m) => ({ role: 'agent', text: m.text })));
+      setShowSetup(false);
+      await syncConversation(res.conversation_id);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to start sandbox NDR');
     } finally {
@@ -183,15 +197,10 @@ export function Simulator({
   const resetChat = () => {
     localStorage.removeItem(STORAGE_CONV_KEY);
     setConvId(null);
-    setAwb(null);
-    setBrand(null);
-    setState('IDLE');
-    setOutcome(null);
-    setPaymentLink(null);
-    setOptedOut(false);
-    setMessages([]);
+    setDetail(null);
     setDraft('');
     setError(null);
+    setShowRawJson(false);
   };
 
   const send = async (textOverride?: string) => {
@@ -199,19 +208,9 @@ export function Simulator({
     if (!convId || !text || isTerminalLocked) return;
     setBusy(true);
     setError(null);
-    setMessages((prev) => [...prev, { role: 'customer', text }]);
     if (!textOverride) setDraft('');
     try {
-      const res = await api.simSend(convId, text);
-      setState(res.state);
-      setOutcome(res.outcome_action || null);
-      setOptedOut(res.opted_out);
-      if (res.messages.length > 0) {
-        setMessages((prev) => [
-          ...prev,
-          ...res.messages.map((m) => ({ role: 'agent' as const, text: m.text })),
-        ]);
-      }
+      await api.simSend(convId, text);
       await syncConversation(convId);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Message failed');
@@ -220,202 +219,471 @@ export function Simulator({
     }
   };
 
-  return (
-    <div className="sim-grid">
-      <section className="panel" style={{ padding: 16, gap: 11, maxHeight: 'none' }}>
-        <div style={{ fontWeight: 700, fontSize: 15 }}>Play the Customer (Live Sandbox)</div>
-        <div className="tl-time">
-          Create a fresh NDR below — or click <strong>Reply as Customer</strong> on any shipment in Ops Console. Your chat stays synced across tabs &amp; refreshes.
-        </div>
+  const currentScenarioObj = useMemo(
+    () => SCENARIOS.find((s) => s.id === activeScenario) ?? SCENARIOS[0],
+    [activeScenario]
+  );
 
-        <div className="stepper">
-          {['1. Outreach', '2. Details', '3. Confirm', '4. TMS Saved'].map((label, idx) => (
-            <div key={label} className={`step-box ${stepStatus(state, idx)}`}>
-              {label}
-            </div>
+  // Extract latest AI decision metadata for the live Glass-Box Trace
+  const latestAiMsg: ChatMessage | undefined = useMemo(() => {
+    if (!detail) return undefined;
+    for (let i = detail.messages.length - 1; i >= 0; i--) {
+      const m = detail.messages[i];
+      if (m.role === 'agent' && (m.masked_prompt_json || m.provider)) return m;
+    }
+    return undefined;
+  }, [detail]);
+
+  const latestWriteback = detail?.writeback_ledger?.[detail.writeback_ledger.length - 1];
+  const lastCustomerMsg = useMemo(() => {
+    if (!detail) return undefined;
+    for (let i = detail.messages.length - 1; i >= 0; i--) {
+      if (detail.messages[i].role === 'customer') return detail.messages[i];
+    }
+    return undefined;
+  }, [detail]);
+
+  const scrubbedText = String(latestAiMsg?.masked_prompt_json?.customer_message_scrubbed ?? '');
+  const piiRedacted = scrubbedText.includes('_REDACTED]');
+  const validationEvents = useMemo(
+    () =>
+      (detail?.timeline_events || []).filter((e) =>
+        [
+          'PINCODE_CHECKED',
+          'PINCODE_REJECTED',
+          'SUNDAY_REJECTED',
+          'DATE_REJECTED',
+          'NO_PROMISE_ENFORCED',
+          'GUARDRAIL_TRIGGERED',
+          'BRAND_POLICY_BLOCKED',
+          'PROPOSAL_CREATED',
+        ].includes(e.event_type)
+      ),
+    [detail]
+  );
+
+  const visibleMessages = useMemo(
+    () => (detail?.messages || []).filter((m) => m.role === 'customer' || m.role === 'agent' || m.role === 'human_ops'),
+    [detail]
+  );
+
+  const activeStep = stepIndex(currentState);
+
+  return (
+    <div className="demo-layout">
+      {/* Compact scenario starter bar */}
+      <div className="demo-toolbar">
+        <div className="scenario-strip">
+          <span className="toolbar-label">Scenarios:</span>
+          {SCENARIOS.map((sc) => (
+            <button
+              key={sc.id}
+              className={`scenario-btn ${activeScenario === sc.id && convId ? 'active' : ''}`}
+              disabled={busy}
+              onClick={() => startNdr(sc.reasonCode, sc.language, sc.id)}
+              title={`Create fresh ${sc.title} NDR`}
+            >
+              <strong>{sc.title}</strong>
+              <span>{sc.subtitle}</span>
+            </button>
           ))}
         </div>
-
-        <div>
-          <label className="kpi-label">
-            TMS API Key {defaultTmsConfigured ? '(optional — default configured)' : '(required)'}
-          </label>
-          <input
-            className="input"
-            placeholder="tms_..."
-            value={tmsKey}
-            onChange={(e) => setTmsKey(e.target.value)}
-          />
+        <div className="btn-row">
+          <button
+            className="btn"
+            onClick={() => setShowSetup((v) => !v)}
+            aria-expanded={showSetup}
+          >
+            <KeyRound size={13} />
+            {defaultTmsConfigured || tmsKey.trim() ? 'Connection' : 'Set TMS Key'}
+            {showSetup ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          </button>
+          {convId && (
+            <button className="btn" onClick={resetChat} disabled={busy}>
+              <RotateCcw size={13} />
+              Clear Chat
+            </button>
+          )}
         </div>
+      </div>
 
-        <div>
-          <label className="kpi-label">Failure Reason</label>
-          <select className="select" value={reasonCode} onChange={(e) => setReasonCode(e.target.value)}>
-            <option value="CUSTOMER_NOT_REACHABLE">CUSTOMER_NOT_REACHABLE</option>
-            <option value="ADDRESS_ISSUE">ADDRESS_ISSUE</option>
-            <option value="FUTURE_DELIVERY_REQUESTED">FUTURE_DELIVERY_REQUESTED</option>
-            <option value="COD_NOT_READY">COD_NOT_READY</option>
-            <option value="CUSTOMER_REFUSED">CUSTOMER_REFUSED</option>
-          </select>
-        </div>
-
-        <div className="filter-row">
-          <div>
-            <label className="kpi-label">Preferred Language</label>
-            <select className="select" value={language} onChange={(e) => setLanguage(e.target.value)}>
-              <option value="">Unknown (null)</option>
-              <option value="en">English (en)</option>
-              <option value="hi">Hindi (hi)</option>
-              <option value="ta">Tamil (ta)</option>
+      {showSetup && (
+        <div className="demo-setup-drawer">
+          <div className="setup-field">
+            <label htmlFor="sim-tms-key" className="field-label">
+              TMS API Key {defaultTmsConfigured ? '(optional — default configured)' : '(required)'}
+            </label>
+            <input
+              id="sim-tms-key"
+              name="sim_tms_key"
+              type="password"
+              autoComplete="off"
+              className="input"
+              placeholder="Paste sandbox key (tms_...)"
+              value={tmsKey}
+              onChange={(e) => setTmsKey(e.target.value)}
+            />
+          </div>
+          <div className="setup-field">
+            <label htmlFor="sim-reason" className="field-label">Failure Reason</label>
+            <select
+              id="sim-reason"
+              name="sim_reason"
+              className="select"
+              value={reasonCode}
+              onChange={(e) => setReasonCode(e.target.value)}
+            >
+              <option value="CUSTOMER_NOT_REACHABLE">Customer not reachable</option>
+              <option value="ADDRESS_ISSUE">Address issue</option>
+              <option value="FUTURE_DELIVERY_REQUESTED">Future delivery requested</option>
+              <option value="COD_NOT_READY">Cash not ready</option>
+              <option value="CUSTOMER_REFUSED">Customer refused</option>
             </select>
           </div>
-          <div>
-            <label className="kpi-label">Customer Name</label>
+          <div className="setup-field">
+            <label htmlFor="sim-lang" className="field-label">Customer Language</label>
+            <select
+              id="sim-lang"
+              name="sim_lang"
+              className="select"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+            >
+              <option value="">Auto-detect</option>
+              <option value="en">English</option>
+              <option value="hi">Hindi (हिन्दी)</option>
+              <option value="ta">Tamil (தமிழ்)</option>
+            </select>
+          </div>
+          <div className="setup-field">
+            <label htmlFor="sim-name" className="field-label">Customer Name</label>
             <input
+              id="sim-name"
+              name="sim_name"
+              type="text"
               className="input"
               value={customerName}
               onChange={(e) => setCustomerName(e.target.value)}
             />
           </div>
-        </div>
-
-        <div className="btn-row">
-          <button className="btn btn-primary" disabled={busy} onClick={start} style={{ flex: 1, justifyContent: 'center' }}>
-            <Play size={14} />
-            Create New NDR &amp; Start Chat
+          <button
+            className="btn btn-primary"
+            style={{ alignSelf: 'end', whiteSpace: 'nowrap' }}
+            disabled={busy}
+            onClick={() => startNdr()}
+          >
+            Start Custom NDR
           </button>
-          {convId && (
-            <button className="btn" disabled={busy} onClick={resetChat} title="Clear active chat view">
-              <RotateCcw size={13} />
-            </button>
-          )}
         </div>
+      )}
 
-        {error && <div className="toast error">{error}</div>}
+      {error && <div className="toast error">{error}</div>}
 
-        {convId && (
-          <div className="ledger-card">
-            <div className="queue-top">
-              <strong>{awb || convId} · {brand}</strong>
-              <span className={`badge ${state === 'RESOLVED' ? 'emerald' : optedOut ? 'rose' : 'indigo'}`}>
-                {state}
+      {/* Main split: Authentic WhatsApp Web Phone + Live Glass-Box Trace */}
+      <div className="demo-split">
+        {/* LEFT: Authentic WhatsApp-style Web Chat */}
+        <section className="wa-shell" aria-label="WhatsApp-style customer chat">
+          <div className="wa-header">
+            <div className="wa-profile">
+              <div className="wa-avatar" aria-hidden="true">D</div>
+              <div>
+                <div className="wa-name">
+                  Dellivery Assist
+                  <span className="wa-verified" title="Verified business channel">✓</span>
+                </div>
+                <div className="wa-status">
+                  {detail
+                    ? `${detail.brand} · ${detail.awb} · online`
+                    : 'WhatsApp-style customer channel · ready'}
+                </div>
+              </div>
+            </div>
+            {detail && (
+              <span className={`badge ${stateBadgeClass(currentState)}`}>
+                {labelState(currentState)}
               </span>
-            </div>
-            <div className="tl-time" style={{ marginTop: 4 }}>
-              Outcome: <strong>{outcome || 'pending'}</strong> · Opted out: {optedOut ? 'Yes' : 'No'}
-            </div>
+            )}
+          </div>
+
+          {/* Single-line progress bar */}
+          <div className="wa-stepper">
+            {['1. Outreach', '2. Details', '3. Confirm', '4. Saved'].map((lbl, idx) => (
+              <span
+                key={lbl}
+                className={`wa-step ${
+                  activeStep > idx || activeStep === 4
+                    ? 'done'
+                    : activeStep === idx
+                      ? 'current'
+                      : ''
+                }`}
+              >
+                {activeStep > idx || activeStep === 4 ? <Check size={11} /> : null}
+                {lbl}
+              </span>
+            ))}
+          </div>
+
+          <div className="wa-canvas">
+            <div className="wa-date-pill">TODAY · ENCRYPTED CHANNEL</div>
+
+            {currentState === 'RESOLVED' && (
+              <div className="wa-system-pill ok">
+                Outcome <strong>{labelAction(detail?.outcome_action || '')}</strong> saved synchronously to TMS.
+                {detail?.payment_link ? ` Payment link: ${detail.payment_link}` : ''}
+              </div>
+            )}
+            {currentState === 'CLOSED_POLITE' && (
+              <div className="wa-system-pill warn">
+                Closed politely with no TMS write-back. Start another scenario above.
+              </div>
+            )}
+            {optedOut && (
+              <div className="wa-system-pill rose">
+                Customer opted out (STOP). Try sending a message below — AI stays completely silent.
+              </div>
+            )}
+            {currentState === 'HUMAN_TAKEOVER' && (
+              <div className="wa-system-pill warn">
+                Human desk takeover is active — AI is paused while ops replies.
+              </div>
+            )}
+
+            {visibleMessages.length === 0 ? (
+              <div className="wa-empty">
+                <Sparkles size={20} />
+                <strong>Click any scenario above to launch a live chat</strong>
+                <span>
+                  A real NDR will be created in the TMS sandbox and the agent will message you here
+                  like WhatsApp.
+                </span>
+              </div>
+            ) : (
+              visibleMessages.map((m) => {
+                const isCustomer = m.role === 'customer';
+                const isOps = m.role === 'human_ops';
+                return (
+                  <div
+                    key={m.id}
+                    className={`wa-bubble-row ${isCustomer ? 'out' : 'in'}`}
+                  >
+                    <div className={`wa-bubble ${isCustomer ? 'out' : isOps ? 'ops' : 'in'}`}>
+                      {isOps && <div className="wa-ops-tag">Gurugram NDR Desk</div>}
+                      <div className="wa-text">{m.text}</div>
+                      <div className="wa-meta">
+                        <span>{fmtTime(m.created_at)}</span>
+                        {isCustomer && (
+                          <span className="wa-ticks" aria-label="Read">
+                            <CheckCheck size={13} />
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+            <div ref={chatEndRef} />
+          </div>
+
+          {/* Suggested quick replies directly above composer */}
+          <div className="wa-chips-bar">
+            {currentScenarioObj.hints.map((q) => (
+              <button
+                key={q.label}
+                className="wa-chip"
+                disabled={!convId || busy || isTerminalLocked || optedOut}
+                onClick={() => send(q.text)}
+              >
+                {q.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="wa-composer">
+            <label htmlFor="wa-input" className="sr-only">Customer reply message</label>
+            <input
+              id="wa-input"
+              name="wa_input"
+              className="wa-input"
+              placeholder={
+                !convId
+                  ? 'Pick a scenario above to start...'
+                  : isTerminalLocked
+                    ? `Completed (${labelState(currentState)}) — start a new scenario`
+                    : optedOut
+                      ? 'Opted out — send a test message to verify silence'
+                      : 'Type a message in English, Hinglish, Hindi, or Tamil...'
+              }
+              disabled={!convId || busy || isTerminalLocked}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && send()}
+            />
             <button
-              className="btn"
-              style={{ marginTop: 8, width: '100%', justifyContent: 'center' }}
-              onClick={() => onInspectInOps(convId)}
+              className="wa-send-btn"
+              aria-label="Send message"
+              disabled={!convId || busy || isTerminalLocked || !draft.trim()}
+              onClick={() => send()}
             >
-              <ExternalLink size={12} />
-              Open X-Ray &amp; Timeline in Ops Console
+              <Send size={16} />
             </button>
           </div>
-        )}
+        </section>
 
-        <div>
-          <div className="kpi-label">
-            One-Click Customer Replies {isTerminalLocked ? '(locked — chat finished)' : ''}
+        {/* RIGHT: Live Glass-Box Pipeline Trace */}
+        <aside className="trace-panel" aria-label="Live pipeline trace">
+          <div className="trace-head">
+            <div>
+              <div className="trace-title">Live Pipeline Trace</div>
+              <div className="trace-sub">Exact backend steps for the latest turn</div>
+            </div>
+            {detail && (
+              <button className="btn" onClick={() => onInspectInOps(detail.id)}>
+                <ExternalLink size={12} />
+                Open in Ops
+              </button>
+            )}
           </div>
-          {CHIP_GROUPS.map((g) => (
-            <div key={g.title}>
-              <div className="chip-group-label">{g.title}</div>
-              <div className="chip-grid" style={{ marginTop: 2 }}>
-                {g.items.map((q) => (
+
+          {!detail ? (
+            <div className="trace-empty">
+              Start a scenario to watch language detection, PII scrubbing, validation gates, and
+              idempotent TMS writes execute live on every turn.
+            </div>
+          ) : (
+            <div className="trace-body">
+              <div className="trace-shipment">
+                <div>
+                  <strong>{detail.brand}</strong> · {detail.awb}
+                </div>
+                <div className="trace-sub">
+                  {labelReason(detail.reason_code)} · ₹{detail.cod_amount} COD · Attempt #{detail.attempt_no}
+                </div>
+              </div>
+
+              <div className="trace-stages">
+                <div className={`trace-stage ${detail.language ? 'lit' : ''}`}>
+                  <span className="stage-dot" />
+                  <div className="stage-content">
+                    <div className="stage-label">1. Language &amp; Script</div>
+                    <div className="stage-val">
+                      {labelLanguage(detail.language)}
+                      {lastCustomerMsg?.language ? ` (detected on reply)` : ' (opener default)'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className={`trace-stage ${latestAiMsg?.masked_prompt_json ? 'lit' : ''}`}>
+                  <span className="stage-dot" />
+                  <div className="stage-content">
+                    <div className="stage-label">2. PII Scrubbing</div>
+                    <div className="stage-val">
+                      {latestAiMsg?.masked_prompt_json
+                        ? piiRedacted
+                          ? 'Phone/email/UPI scrubbed before LLM'
+                          : 'Clean — stored phone/address never sent'
+                        : 'Waiting for customer reply'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className={`trace-stage ${latestAiMsg ? 'lit' : ''}`}>
+                  <span className="stage-dot" />
+                  <div className="stage-content">
+                    <div className="stage-label">3. Decision Engine</div>
+                    <div className="stage-val">
+                      {latestAiMsg ? (
+                        <>
+                          {latestAiMsg.provider === 'gemini' ? 'Gemini AI' : 'Deterministic rule'}
+                          {latestAiMsg.latency_ms != null ? ` · ${latestAiMsg.latency_ms}ms` : ''}
+                          {latestAiMsg.cost_inr > 0 ? ` · ₹${latestAiMsg.cost_inr.toFixed(4)}` : ''}
+                          {latestAiMsg.guardrail_triggered && (
+                            <span className="badge rose" style={{ marginLeft: 6 }}>
+                              <ShieldAlert size={10} /> Guardrail blocked
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        'Opener template sent (₹0)'
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className={`trace-stage ${validationEvents.length > 0 ? 'lit' : ''}`}>
+                  <span className="stage-dot" />
+                  <div className="stage-content">
+                    <div className="stage-label">4. Policy &amp; Validation Gates</div>
+                    <div className="stage-val">
+                      {validationEvents.length > 0 ? (
+                        <ul className="stage-list">
+                          {validationEvents.slice(-3).map((ev) => (
+                            <li key={ev.id}>{ev.summary}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        'Pincode, IST Sunday & brand rules armed'
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className={`trace-stage ${latestWriteback ? 'lit-emerald' : ''}`}>
+                  <span className="stage-dot" />
+                  <div className="stage-content">
+                    <div className="stage-label">5. TMS Write-Back Ledger</div>
+                    <div className="stage-val">
+                      {latestWriteback ? (
+                        <>
+                          <span className="badge emerald">
+                            <ShieldCheck size={10} /> {labelAction(latestWriteback.action)} · {latestWriteback.status}
+                          </span>
+                          <div className="trace-mono">
+                            Key: {latestWriteback.idempotency_key}
+                          </div>
+                          <div className="trace-sub">
+                            Attempts: {latestWriteback.attempts} · Reconciled: {latestWriteback.reconciled ? 'Yes' : 'No'}
+                          </div>
+                        </>
+                      ) : (
+                        'No write until customer confirms'
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {latestAiMsg?.masked_prompt_json && (
+                <div className="trace-json-section">
                   <button
-                    key={q.label}
-                    className="chip"
-                    disabled={!convId || busy || isTerminalLocked || optedOut}
-                    onClick={() => send(q.text)}
+                    className="btn"
+                    style={{ width: '100%', justifyContent: 'center' }}
+                    onClick={() => setShowRawJson((v) => !v)}
                   >
-                    {q.label}
+                    {showRawJson ? 'Hide Masked Prompt JSON' : 'Show Masked Prompt JSON'}
                   </button>
+                  {showRawJson && (
+                    <pre className="xray-box" style={{ maxHeight: 220 }}>
+                      {JSON.stringify(latestAiMsg.masked_prompt_json, null, 2)}
+                    </pre>
+                  )}
+                </div>
+              )}
+
+              <div className="trace-events-mini">
+                <div className="field-label">Recent Events ({detail.timeline_events.length})</div>
+                {detail.timeline_events.slice(-4).reverse().map((ev) => (
+                  <div key={ev.id} className="mini-event">
+                    <span className="mini-event-type">{labelEvent(ev.event_type)}</span>
+                    <span className="mini-event-time">{fmtTime(ev.created_at)}</span>
+                  </div>
                 ))}
               </div>
             </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="phone-frame">
-        <div className="wa-header">
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 14 }}>
-              Dellivery Delivery Assist {brand ? `· ${brand}` : ''}
-            </div>
-            <div style={{ fontSize: 11, opacity: 0.85 }}>
-              {awb ? `AWB ${awb} · ${state}` : 'WhatsApp-style Customer Simulator'}
-            </div>
-          </div>
-        </div>
-
-        <div className="chat-scroll">
-          {state === 'RESOLVED' && (
-            <div className="state-banner">
-              ✓ Outcome <strong>{outcome}</strong> committed synchronously to TMS. Confirmation locked so it can&apos;t be double-submitted.
-              {paymentLink && (
-                <div style={{ marginTop: 3 }}>
-                  Payment link: <strong>{paymentLink}</strong>
-                </div>
-              )}
-            </div>
           )}
-          {state === 'CLOSED_POLITE' && (
-            <div className="state-banner warn">
-              Conversation closed politely (no TMS write-back). Start a new NDR to continue testing.
-            </div>
-          )}
-          {optedOut && (
-            <div className="state-banner rose">
-              Customer opted out (STOP). You may send a test message below to verify the AI stays completely silent.
-            </div>
-          )}
-          {state === 'HUMAN_TAKEOVER' && (
-            <div className="state-banner warn">
-              Human ops takeover active — AI is paused while the Gurugram desk replies from Ops Console.
-            </div>
-          )}
-          {messages.length === 0 ? (
-            <div className="empty-state">
-              Click <strong>Create New NDR &amp; Start Chat</strong> on the left — or pick any waiting shipment in <strong>Ops Console → Reply as Customer</strong>.
-            </div>
-          ) : (
-            messages.map((m, idx) => (
-              <div key={idx} className={`bubble-wrap ${m.role}`}>
-                <div className={`bubble ${m.role}`}>{m.text}</div>
-              </div>
-            ))
-          )}
-        </div>
-
-        <div className="composer">
-          <input
-            className="input"
-            placeholder={
-              !convId
-                ? 'Start or open a shipment first...'
-                : isTerminalLocked
-                  ? `Completed (${state}) — click Create New NDR to test another`
-                  : optedOut
-                    ? 'Opted out (test sending again — AI stays silent!)'
-                    : 'Type customer reply in EN, Hinglish, Hindi, or Tamil...'
-            }
-            disabled={!convId || busy || isTerminalLocked}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && send()}
-          />
-          <button
-            className="btn btn-primary"
-            disabled={!convId || busy || isTerminalLocked || !draft.trim()}
-            onClick={() => send()}
-          >
-            <Send size={13} />
-          </button>
-        </div>
-      </section>
+        </aside>
+      </div>
     </div>
   );
 }

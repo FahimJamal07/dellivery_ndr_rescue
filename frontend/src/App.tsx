@@ -1,15 +1,21 @@
 import { useEffect, useState } from 'react';
-import { LayoutDashboard, MessageSquare, ShieldCheck, Sliders } from 'lucide-react';
+import {
+  Home,
+  LayoutDashboard,
+  MessageCircle,
+  Sliders,
+} from 'lucide-react';
 import { api } from './api';
 import { BrandSettings } from './components/BrandSettings';
 import { OpsConsole } from './components/OpsConsole';
+import { Overview } from './components/Overview';
 import { Simulator } from './components/Simulator';
 import type { ConfigStatus } from './types';
 
-type Tab = 'ops' | 'simulator' | 'brands';
+type Tab = 'overview' | 'demo' | 'ops' | 'brands';
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>('ops');
+  const [tab, setTab] = useState<Tab>('overview');
   const [config, setConfig] = useState<ConfigStatus | null>(null);
   const [focusConvId, setFocusConvId] = useState<string | null>(null);
   const [simTargetConvId, setSimTargetConvId] = useState<string | null>(null);
@@ -25,77 +31,85 @@ export default function App() {
 
   const jumpToSimulator = (convId: string) => {
     setSimTargetConvId(convId);
-    setTab('simulator');
+    setTab('demo');
   };
 
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div className="brand-mark">
-          <div className="brand-dot">D</div>
-          <div>
+        <button className="brand-mark brand-btn" onClick={() => setTab('overview')}>
+          <span className="brand-dot">D</span>
+          <span>
             Dellivery NDR Rescue
-            <span className="brand-sub">COD Recovery · Ops Control</span>
-          </div>
-        </div>
+            <span className="brand-sub">COD Recovery</span>
+          </span>
+        </button>
 
-        <nav className="nav-tabs">
+        <nav className="nav-tabs" aria-label="Primary navigation">
+          <button
+            className={`nav-tab ${tab === 'overview' ? 'active' : ''}`}
+            onClick={() => setTab('overview')}
+          >
+            <Home size={14} />
+            Overview
+          </button>
+          <button
+            className={`nav-tab ${tab === 'demo' ? 'active' : ''}`}
+            onClick={() => setTab('demo')}
+          >
+            <MessageCircle size={14} />
+            Live Demo
+          </button>
           <button
             className={`nav-tab ${tab === 'ops' ? 'active' : ''}`}
             onClick={() => setTab('ops')}
           >
-            <LayoutDashboard size={15} />
+            <LayoutDashboard size={14} />
             Ops Console
-          </button>
-          <button
-            className={`nav-tab ${tab === 'simulator' ? 'active' : ''}`}
-            onClick={() => setTab('simulator')}
-          >
-            <MessageSquare size={15} />
-            WhatsApp Simulator
           </button>
           <button
             className={`nav-tab ${tab === 'brands' ? 'active' : ''}`}
             onClick={() => setTab('brands')}
           >
-            <Sliders size={15} />
-            Brand Policy (G2)
+            <Sliders size={14} />
+            Brand Policy
           </button>
         </nav>
 
         <div className="status-pills">
           {config && (
-            <>
-              <span className={`status-pill ${config.gemini_configured ? 'ok' : 'warn'}`}>
-                <ShieldCheck size={12} />
-                {config.gemini_configured ? 'Gemini Live' : 'Rules Fallback'}
-              </span>
-              <span className="status-pill">DB: {config.database_dialect}</span>
-              <span className="status-pill">
-                Eval Hooks: {config.eval_hooks_enabled ? 'ON' : 'OFF'}
-              </span>
-            </>
+            <span className={`status-pill ${config.gemini_configured ? 'ok' : 'warn'}`}>
+              <span className={`status-dot ${config.gemini_configured ? 'ok' : 'warn'}`} />
+              {config.gemini_configured ? 'Live · Gemini' : 'Live · Rules Fallback'}
+            </span>
           )}
         </div>
       </header>
 
-      {/* Keep all tabs mounted so switching between Simulator & Ops Console NEVER resets state */}
-      <main className="page-wrap">
+      <main className={`page-wrap ${tab === 'ops' ? 'page-ops' : ''}`}>
+        <div style={{ display: tab === 'overview' ? 'contents' : 'none' }}>
+          <Overview
+            config={config}
+            onTryDemo={() => setTab('demo')}
+            onOpenOps={() => setTab('ops')}
+            onOpenBrands={() => setTab('brands')}
+          />
+        </div>
+        <div style={{ display: tab === 'demo' ? 'contents' : 'none' }}>
+          <Simulator
+            isActive={tab === 'demo'}
+            onInspectInOps={jumpToOps}
+            externalConvId={simTargetConvId}
+            onExternalConvConsumed={() => setSimTargetConvId(null)}
+            defaultTmsConfigured={Boolean(config?.default_tms_configured)}
+          />
+        </div>
         <div style={{ display: tab === 'ops' ? 'contents' : 'none' }}>
           <OpsConsole
             isActive={tab === 'ops'}
             focusConvId={focusConvId}
             onFocusConsumed={() => setFocusConvId(null)}
             onOpenInSimulator={jumpToSimulator}
-          />
-        </div>
-        <div style={{ display: tab === 'simulator' ? 'contents' : 'none' }}>
-          <Simulator
-            isActive={tab === 'simulator'}
-            onInspectInOps={jumpToOps}
-            externalConvId={simTargetConvId}
-            onExternalConvConsumed={() => setSimTargetConvId(null)}
-            defaultTmsConfigured={Boolean(config?.default_tms_configured)}
           />
         </div>
         <div style={{ display: tab === 'brands' ? 'contents' : 'none' }}>

@@ -1,18 +1,34 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  BarChart3,
   Bell,
+  CheckCheck,
   Clock,
   Download,
   Eye,
   Hand,
-  MessageSquare,
+  MessageCircle,
   RefreshCw,
   Send,
   ShieldAlert,
+  ShieldCheck,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { api } from '../api';
+import {
+  displayCustomerName,
+  fmtTime,
+  fmtUptime,
+  fmtWaitDuration,
+  labelAction,
+  labelEvent,
+  labelLanguage,
+  labelReason,
+  labelState,
+  stateBadgeClass,
+} from '../format';
 import type { ConversationDetail, ConversationSummary, OpsMetrics } from '../types';
 
 interface Props {
@@ -22,53 +38,33 @@ interface Props {
   onOpenInSimulator?: (convId: string) => void;
 }
 
-function fmtWaitDuration(iso?: string | null): string {
-  if (!iso) return '—';
-  const sec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-  if (sec < 60) return `${sec}s`;
-  const m = Math.floor(sec / 60);
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  return `${h}h ${m % 60}m`;
+interface AuditPayload {
+  title: string;
+  subtitle?: string;
+  meta?: { label: string; value: string }[];
+  json: Record<string, unknown>;
 }
 
-function fmtUptime(sec: number): string {
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m ${s}s`;
-  return `${s}s`;
-}
-
-function stateBadgeClass(state: string): string {
-  if (state === 'RESOLVED') return 'emerald';
-  if (state === 'OPTED_OUT' || state === 'CLOSED_POLITE') return 'rose';
-  if (state === 'HANDED_TO_OPS' || state === 'HUMAN_TAKEOVER' || state === 'REMINDED') return 'amber';
-  if (state === 'AWAITING_CONFIRMATION') return 'indigo';
-  return 'slate';
-}
-
-function fmtTime(iso?: string | null): string {
-  if (!iso) return '';
-  return new Date(iso).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-}
-
-export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed, onOpenInSimulator }: Props) {
+export function OpsConsole({
+  isActive = true,
+  focusConvId,
+  onFocusConsumed,
+  onOpenInSimulator,
+}: Props) {
   const [metrics, setMetrics] = useState<OpsMetrics | null>(null);
   const [items, setItems] = useState<ConversationSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
+
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
-  const [expandedXray, setExpandedXray] = useState<Record<number, boolean>>({});
-  const [expandedEvent, setExpandedEvent] = useState<Record<number, boolean>>({});
+  const [audit, setAudit] = useState<AuditPayload | null>(null);
+  const [openDrawer, setOpenDrawer] = useState<'none' | 'analytics' | 'system'>('none');
+
   const [opsText, setOpsText] = useState('');
   const [syncKey, setSyncKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
-  const [pollCount, setPollCount] = useState(0);
   const [notice, setNotice] = useState<{ msg: string; error?: boolean } | null>(null);
 
   const [filters, setFilters] = useState({
@@ -77,27 +73,6 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed, onOp
     reason_code: 'all',
     language: 'all',
   });
-
-  const refreshAll = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      const [m, list] = await Promise.all([api.getMetrics(), api.listConversations(filters)]);
-      setMetrics(m);
-      setItems(list.items);
-      setLastRefreshedAt(new Date());
-      setPollCount((c) => c + 1);
-      if (focusConvId) {
-        setSelectedId(focusConvId);
-        onFocusConsumed?.();
-      } else if (!selectedIdRef.current && list.items.length > 0) {
-        setSelectedId(list.items[0].id);
-      }
-    } catch (e) {
-      setNotice({ msg: e instanceof Error ? e.message : 'Failed to load data', error: true });
-    } finally {
-      setRefreshing(false);
-    }
-  }, [filters, focusConvId, onFocusConsumed]);
 
   const loadDetail = useCallback(async (id: string) => {
     try {
@@ -108,6 +83,31 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed, onOp
     }
   }, []);
 
+  const refreshAll = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const [m, list] = await Promise.all([api.getMetrics(), api.listConversations(filters)]);
+      setMetrics(m);
+      setItems(list.items);
+
+      let nextId = selectedIdRef.current;
+      if (focusConvId) {
+        nextId = focusConvId;
+        setSelectedId(focusConvId);
+        onFocusConsumed?.();
+      } else if (!nextId && list.items.length > 0) {
+        nextId = list.items[0].id;
+        setSelectedId(nextId);
+      } else if (nextId) {
+        await loadDetail(nextId);
+      }
+    } catch (e) {
+      setNotice({ msg: e instanceof Error ? e.message : 'Failed to load data', error: true });
+    } finally {
+      setRefreshing(false);
+    }
+  }, [filters, focusConvId, loadDetail, onFocusConsumed]);
+
   useEffect(() => {
     if (!isActive) return;
     refreshAll();
@@ -115,9 +115,22 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed, onOp
     return () => clearInterval(timer);
   }, [isActive, refreshAll]);
 
+  // Single fetch when user selects a different conversation
   useEffect(() => {
-    if (isActive && selectedId) loadDetail(selectedId);
-  }, [isActive, selectedId, lastRefreshedAt, loadDetail]);
+    if (isActive && selectedId) {
+      loadDetail(selectedId);
+    }
+  }, [isActive, selectedId, loadDetail]);
+
+  // Allow Escape key to close the Audit Inspector drawer
+  useEffect(() => {
+    if (!audit) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAudit(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [audit]);
 
   const handleSync = async () => {
     setBusy(true);
@@ -129,7 +142,7 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed, onOp
         per_page: 10,
       });
       setNotice({
-        msg: `TMS sync done: fetched ${res.fetched}, created ${res.created}, skipped ${res.skipped_existing} existing.`,
+        msg: `TMS sync complete: fetched ${res.fetched}, added ${res.created}, skipped ${res.skipped_existing} existing.`,
       });
       await refreshAll();
     } catch (e) {
@@ -160,7 +173,7 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed, onOp
       setNotice({
         msg:
           res.status === 'reminded'
-            ? 'Sent single reminder (1/1 max).'
+            ? 'Sent single reminder (1 of 1 max).'
             : res.status === 'handed_to_ops'
               ? 'No reply after 1 reminder — handed off to ops desk.'
               : res.reason || 'Reminder blocked.',
@@ -182,8 +195,8 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed, onOp
       setNotice({
         msg:
           res.reminded + res.handed_to_ops > 0
-            ? `Reminder sweep done: ${res.reminded} reminded, ${res.handed_to_ops} handed to ops (checked ${res.checked}).`
-            : `Reminder sweep checked ${res.checked} open chat(s): all still within the ${Math.round(res.sla_seconds / 60)}m SLA window (use per-chat Reminder to send early).`,
+            ? `Reminder sweep: ${res.reminded} reminded, ${res.handed_to_ops} handed to ops (checked ${res.checked}).`
+            : `Checked ${res.checked} open thread(s): all still within the ${Math.round(res.sla_seconds / 60)}m SLA.`,
       });
       await refreshAll();
     } catch (e) {
@@ -207,455 +220,657 @@ export function OpsConsole({ isActive = true, focusConvId, onFocusConsumed, onOp
     }
   };
 
+  const byState = metrics?.by_state ?? {};
+  const waitingCount = (byState.AWAITING_REPLY ?? 0) + (byState.COLLECTING_DETAILS ?? 0);
+
+  const pipelineTabs = useMemo(
+    () => [
+      { id: 'all', label: 'All', count: metrics?.contacted ?? 0 },
+      { id: 'AWAITING_REPLY', label: 'Waiting', count: byState.AWAITING_REPLY ?? 0 },
+      { id: 'COLLECTING_DETAILS', label: 'Collecting', count: byState.COLLECTING_DETAILS ?? 0 },
+      { id: 'AWAITING_CONFIRMATION', label: 'Confirming', count: byState.AWAITING_CONFIRMATION ?? 0 },
+      { id: 'RESOLVED', label: 'Resolved', count: metrics?.resolved ?? 0 },
+      { id: 'REMINDED', label: 'Reminded', count: byState.REMINDED ?? 0 },
+      { id: 'HUMAN_TAKEOVER', label: 'Takeover', count: metrics?.human_takeover ?? 0 },
+      { id: 'HANDED_TO_OPS', label: 'Ops Queue', count: metrics?.handed_to_ops ?? 0 },
+      { id: 'OPTED_OUT', label: 'Opted Out', count: metrics?.opted_out ?? 0 },
+    ],
+    [byState, metrics]
+  );
+
+  const isDetailTerminal =
+    detail?.state === 'RESOLVED' ||
+    detail?.state === 'CLOSED_POLITE' ||
+    detail?.opted_out === true;
+
+  const canReplyInDemo =
+    Boolean(onOpenInSimulator && detail) &&
+    detail?.state !== 'RESOLVED' &&
+    detail?.state !== 'CLOSED_POLITE';
+
+  const langTotal = useMemo(
+    () => Object.values(metrics?.by_language ?? {}).reduce((a, b) => a + b, 0),
+    [metrics]
+  );
+
   return (
-    <>
+    <div className="ops-root">
+      {/* Row 1: Compact 4-KPI Summary */}
       {metrics && (
-        <>
-          <div className="live-strip">
-            <div className="rel-items">
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--ink)', fontWeight: 600 }}>
-                <span className={`live-dot ${busy || metrics.background_status?.sync_in_progress ? 'busy' : ''}`} />
-                {metrics.background_status?.sync_in_progress
-                  ? 'TMS SYNCING...'
-                  : refreshing
-                    ? 'REFRESHING...'
-                    : 'LIVE'}
-              </span>
-              <span>
-                <Activity size={11} style={{ verticalAlign: 'middle', marginRight: 3 }} />
-                Auto-refresh: <strong>5s</strong> (tick #{pollCount})
-              </span>
-              <span>
-                Last update: <strong>{lastRefreshedAt ? lastRefreshedAt.toLocaleTimeString('en-IN') : '—'}</strong>
-              </span>
-              {metrics.background_status && (
-                <>
-                  <span>
-                    Server uptime: <strong>{fmtUptime(metrics.background_status.uptime_seconds)}</strong>
-                  </span>
-                  <span>
-                    TMS Poller:{' '}
-                    <strong>
-                      {metrics.background_status.auto_poll_interval_seconds > 0
-                        ? `every ${metrics.background_status.auto_poll_interval_seconds}s`
-                        : 'Manual + Webhook Ready'}
-                    </strong>
-                    {metrics.background_status.last_sync_at && (
-                      <>
-                        {' '}(last {fmtTime(metrics.background_status.last_sync_at)}:{' '}
-                        +{metrics.background_status.last_sync_result?.created ?? 0} new)
-                      </>
-                    )}
-                  </span>
-                  <span>
-                    Webhooks: <strong>{metrics.background_status.total_webhook_events}</strong>
-                  </span>
-                </>
-              )}
-            </div>
-            <div className="btn-row">
-              <button className="btn" style={{ padding: '4px 9px' }} onClick={handleSweep} disabled={busy} title="Check idle chats against 2-hour reminder SLA">
-                <Clock size={12} />
-                Run Reminder Sweep
-              </button>
-              <button className="btn" style={{ padding: '4px 9px' }} onClick={refreshAll} disabled={refreshing}>
-                <RefreshCw size={12} className={refreshing ? 'spin' : ''} />
-                {refreshing ? 'Refreshing' : 'Refresh Now'}
-              </button>
+        <div className="ops-kpi-row">
+          <div className="ops-kpi">
+            <div className="ops-kpi-label">Contacted</div>
+            <div className="ops-kpi-main">
+              <span className="ops-kpi-val">{metrics.contacted}</span>
+              <span className="ops-kpi-sub">{waitingCount} in progress · {metrics.ops_queue ?? 0} ops</span>
             </div>
           </div>
-
-          <div className="pipeline-pills">
-            <span className="tl-time" style={{ fontWeight: 600, marginRight: 2 }}>Pipeline:</span>
-            {[
-              { id: 'all', label: 'All', count: metrics.contacted },
-              { id: 'AWAITING_REPLY', label: 'Waiting on Customer', count: undefined },
-              { id: 'AWAITING_CONFIRMATION', label: 'Confirming', count: undefined },
-              { id: 'RESOLVED', label: 'Rescued / Resolved', count: metrics.resolved },
-              { id: 'REMINDED', label: 'Reminded (1/1)', count: undefined },
-              { id: 'HUMAN_TAKEOVER', label: 'Human Takeover', count: metrics.human_takeover },
-              { id: 'HANDED_TO_OPS', label: 'Handed to Ops', count: metrics.handed_to_ops },
-              { id: 'OPTED_OUT', label: 'Opted Out', count: metrics.opted_out },
-            ].map((p) => (
-              <button
-                key={p.id}
-                className={`pipe-pill ${filters.state === p.id ? 'active' : ''}`}
-                onClick={() => setFilters((f) => ({ ...f, state: p.id }))}
-              >
-                {p.label}
-                {p.count !== undefined && <strong>{p.count}</strong>}
-              </button>
-            ))}
+          <div className="ops-kpi">
+            <div className="ops-kpi-label">Rescued</div>
+            <div className="ops-kpi-main">
+              <span className="ops-kpi-val emerald">{metrics.rescued_pct}%</span>
+              <span className="ops-kpi-sub">{metrics.rescued} saved · {metrics.rto_confirmed} RTO · {metrics.opted_out} opt-out</span>
+            </div>
           </div>
-
-          <div className="kpi-grid">
-            <div className="kpi-card">
-              <div className="kpi-label">Contacted</div>
-              <div className="kpi-value">{metrics.contacted}</div>
-              <div className="kpi-sub">{metrics.active} active · {metrics.ops_queue ?? metrics.handed_to_ops} ops queue</div>
+          <div className="ops-kpi">
+            <div className="ops-kpi-label">Est. RTO Freight Saved</div>
+            <div className="ops-kpi-main">
+              <span className="ops-kpi-val emerald">
+                ₹{metrics.est_freight_saved_low_inr.toLocaleString('en-IN')}–{metrics.est_freight_saved_high_inr.toLocaleString('en-IN')}
+              </span>
+              <span className="ops-kpi-sub">Median resolve: {metrics.median_ttr_minutes} min</span>
             </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Resolved</div>
-              <div className="kpi-value">{metrics.resolved}</div>
-              <div className="kpi-sub">Median TTR: {metrics.median_ttr_minutes} min</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Rescued %</div>
-              <div className="kpi-value emerald">{metrics.rescued_pct}%</div>
-              <div className="kpi-sub">
-                {metrics.rescued} rescued (reattempt/addr/prepaid)
-              </div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Est. RTO Freight Saved</div>
-              <div className="kpi-value emerald">
-                ₹{metrics.est_freight_saved_low_inr.toLocaleString('en-IN')}–
-                {metrics.est_freight_saved_high_inr.toLocaleString('en-IN')}
-              </div>
-              <div className="kpi-sub">At ₹150–200/RTO (client brief)</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Cost / Rescued (G1)</div>
-              <div className={`kpi-value ${metrics.cost_per_rescued_inr <= 10 ? 'emerald' : 'rose'}`}>
+          </div>
+          <div className="ops-kpi">
+            <div className="ops-kpi-label">Cost / Rescued</div>
+            <div className="ops-kpi-main">
+              <span className={`ops-kpi-val ${metrics.cost_per_rescued_inr <= 10 ? 'emerald' : 'rose'}`}>
                 ₹{metrics.cost_per_rescued_inr.toFixed(3)}
-              </div>
-              <div className="kpi-sub">Ceiling: ₹{metrics.cost_target_inr.toFixed(0)} · Total ₹{metrics.total_cost_inr.toFixed(3)}</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">RTO / Opt-Out / Safety</div>
-              <div className="kpi-value rose">{metrics.rto_confirmed} / {metrics.opted_out}</div>
-              <div className="kpi-sub">{metrics.guardrail_blocks} guardrail block(s)</div>
+              </span>
+              <span className="ops-kpi-sub">Target &lt; ₹10 · {metrics.guardrail_blocks} guardrail block(s)</span>
             </div>
           </div>
+        </div>
+      )}
 
-          <div className="reliability-bar">
-            <div className="rel-items">
-              <span><strong>TMS Reliability:</strong></span>
-              <span>Requests: <strong>{metrics.tms_reliability.total_requests}</strong></span>
-              <span>Retries: <strong>{metrics.tms_reliability.retries}</strong></span>
-              <span>5xx: <strong>{metrics.tms_reliability.server_errors}</strong></span>
-              <span>429s: <strong>{metrics.tms_reliability.rate_limit_hits}</strong></span>
-              <span>Reconciliations: <strong style={{ color: 'var(--indigo)' }}>{metrics.tms_reliability.reconciliations}</strong></span>
-              <span>Double-Bookings Prevented: <strong style={{ color: 'var(--emerald)' }}>{metrics.tms_reliability.double_bookings_prevented}</strong></span>
+      {/* Row 2: Slim Pipeline Filter Pills + Progressive Disclosure Toggles */}
+      <div className="ops-toolbar">
+        <div className="pipeline-pills" role="tablist" aria-label="Filter by status">
+          {pipelineTabs.map((p) => (
+            <button
+              key={p.id}
+              role="tab"
+              aria-selected={filters.state === p.id}
+              className={`pipe-pill ${filters.state === p.id ? 'active' : ''}`}
+              onClick={() => setFilters((f) => ({ ...f, state: p.id }))}
+            >
+              {p.label}
+              <span className="pipe-count">{p.count}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="btn-row" style={{ flexWrap: 'nowrap' }}>
+          <button
+            className={`btn btn-sm ${openDrawer === 'analytics' ? 'btn-dark' : ''}`}
+            onClick={() => setOpenDrawer((d) => (d === 'analytics' ? 'none' : 'analytics'))}
+          >
+            <BarChart3 size={13} />
+            Analytics
+          </button>
+          <button
+            className={`btn btn-sm ${openDrawer === 'system' ? 'btn-dark' : ''}`}
+            onClick={() => setOpenDrawer((d) => (d === 'system' ? 'none' : 'system'))}
+          >
+            <Activity size={13} />
+            System &amp; Sync
+          </button>
+          <a className="btn btn-sm" href="/api/ops/exceptions.csv" download>
+            <Download size={13} />
+            CSV
+          </a>
+          <button
+            className="btn btn-sm"
+            onClick={refreshAll}
+            disabled={refreshing}
+            aria-label="Refresh conversations"
+            title="Refresh now (auto-refreshes every 5s)"
+          >
+            <RefreshCw size={13} className={refreshing ? 'spin' : ''} />
+          </button>
+        </div>
+      </div>
+
+      {/* Collapsible Analytics Panel (ALL brands shown — zero truncation!) */}
+      {openDrawer === 'analytics' && metrics && (
+        <div className="ops-drawer-panel">
+          <div className="breakdown-grid">
+            <div className="breakdown-card">
+              <div className="field-label">Rescue Rate by Brand ({Object.keys(metrics.by_brand).length} brands)</div>
+              <div className="breakdown-list">
+                {Object.entries(metrics.by_brand)
+                  .sort((a, b) => b[1].total - a[1].total)
+                  .map(([brand, stats]) => {
+                    const pct = stats.total ? Math.round((stats.rescued / stats.total) * 100) : 0;
+                    return (
+                      <div key={brand} className="breakdown-row">
+                        <span className="breakdown-name">{brand}</span>
+                        <div className="breakdown-bar">
+                          <div className="breakdown-fill emerald" style={{ width: `${pct}%` }} />
+                        </div>
+                        <span className="breakdown-val">
+                          {stats.rescued}/{stats.total} ({pct}%) · {stats.rto} RTO
+                        </span>
+                      </div>
+                    );
+                  })}
+              </div>
             </div>
-            <div className="btn-row">
-              <input
-                className="input"
-                style={{ width: 190 }}
-                placeholder="Optional TMS API key..."
-                value={syncKey}
-                onChange={(e) => setSyncKey(e.target.value)}
-              />
-              <button className="btn btn-primary" disabled={busy} onClick={handleSync}>
-                <RefreshCw size={13} />
-                Sync Open NDRs
-              </button>
-              <a className="btn" href="/api/ops/exceptions.csv" download>
-                <Download size={13} />
-                Export Exceptions CSV
-              </a>
+
+            <div className="breakdown-card">
+              <div className="field-label">Language / Script Mix ({langTotal} total)</div>
+              <div className="breakdown-list">
+                {Object.entries(metrics.by_language)
+                  .sort((a, b) => b[1] - a[1])
+                  .map(([lang, count]) => {
+                    const pct = langTotal ? (count / langTotal) * 100 : 0;
+                    return (
+                      <div key={lang} className="breakdown-row">
+                        <span className="breakdown-name">{labelLanguage(lang)}</span>
+                        <div className="breakdown-bar">
+                          <div className="breakdown-fill indigo" style={{ width: `${pct}%` }} />
+                        </div>
+                        <span className="breakdown-val">
+                          {count} ({pct.toFixed(0)}%)
+                        </span>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+
+            <div className="breakdown-card">
+              <div className="field-label">Failure Reasons</div>
+              <div className="breakdown-list">
+                {Object.entries(metrics.by_reason)
+                  .sort((a, b) => b[1] - a[1])
+                  .map(([reason, count]) => {
+                    const pct = metrics.contacted ? (count / metrics.contacted) * 100 : 0;
+                    return (
+                      <div key={reason} className="breakdown-row">
+                        <span className="breakdown-name">{labelReason(reason)}</span>
+                        <div className="breakdown-bar">
+                          <div className="breakdown-fill slate" style={{ width: `${pct}%` }} />
+                        </div>
+                        <span className="breakdown-val">
+                          {count} ({pct.toFixed(0)}%)
+                        </span>
+                      </div>
+                    );
+                  })}
+              </div>
             </div>
           </div>
-        </>
+        </div>
+      )}
+
+      {/* Collapsible System Health & TMS Sync Panel */}
+      {openDrawer === 'system' && metrics && (
+        <div className="ops-drawer-panel sys-panel">
+          <div className="rel-items">
+            <span>
+              <strong>TMS Reliability:</strong>
+            </span>
+            <span>Requests: <strong>{metrics.tms_reliability.total_requests}</strong></span>
+            <span>Retries: <strong>{metrics.tms_reliability.retries}</strong></span>
+            <span>5xx: <strong>{metrics.tms_reliability.server_errors}</strong></span>
+            <span>429s: <strong>{metrics.tms_reliability.rate_limit_hits}</strong></span>
+            <span>Reconciled: <strong style={{ color: 'var(--indigo)' }}>{metrics.tms_reliability.reconciliations}</strong></span>
+            <span>Double-bookings prevented: <strong style={{ color: 'var(--emerald)' }}>{metrics.tms_reliability.double_bookings_prevented}</strong></span>
+            {metrics.background_status && (
+              <>
+                <span>Uptime: <strong>{fmtUptime(metrics.background_status.uptime_seconds)}</strong></span>
+                <span>Webhooks: <strong>{metrics.background_status.total_webhook_events}</strong></span>
+              </>
+            )}
+          </div>
+          <div className="sys-actions">
+            <label htmlFor="ops-sync-key" className="sr-only">TMS API key for sync</label>
+            <input
+              id="ops-sync-key"
+              name="ops_sync_key"
+              type="password"
+              autoComplete="off"
+              className="input"
+              style={{ width: 200 }}
+              placeholder="Optional TMS API key..."
+              value={syncKey}
+              onChange={(e) => setSyncKey(e.target.value)}
+            />
+            <button className="btn btn-primary btn-sm" disabled={busy} onClick={handleSync}>
+              <RefreshCw size={12} />
+              Sync Open NDRs
+            </button>
+            <button
+              className="btn btn-sm"
+              disabled={busy}
+              onClick={handleSweep}
+              title="Check idle threads against 2-hour reminder SLA"
+            >
+              <Clock size={12} />
+              Run Reminder Sweep
+            </button>
+          </div>
+        </div>
       )}
 
       {notice && (
-        <div className={`toast ${notice.error ? 'error' : ''}`}>{notice.msg}</div>
+        <div className={`toast ${notice.error ? 'error' : ''}`}>
+          <span>{notice.msg}</span>
+          <button
+            className="toast-close"
+            aria-label="Dismiss notice"
+            onClick={() => setNotice(null)}
+          >
+            <X size={13} />
+          </button>
+        </div>
       )}
 
+      {/* Row 3: Clean 3-Column Workbench (IMMEDIATELY above the fold on 1280×720!) */}
       <div className="console-grid">
         {/* LEFT: Queue */}
-        <section className="panel">
+        <section className="panel" aria-label="NDR Queue">
           <div className="panel-head">
-            <span>NDR Queue ({items.length})</span>
-            <button className="btn" style={{ padding: '4px 8px' }} onClick={refreshAll}>
-              <RefreshCw size={12} />
-            </button>
+            <span>Queue ({items.length})</span>
+            <span className="tl-time">Auto-sync 5s</span>
           </div>
           <div className="filters-box">
+            <label htmlFor="ops-search" className="sr-only">Search queue</label>
             <input
+              id="ops-search"
+              name="ops_search"
               className="input"
-              placeholder="Search AWB, brand, city, name..."
+              placeholder="Search AWB, brand, city..."
               value={filters.q}
               onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
             />
             <div className="filter-row">
-              <select
-                className="select"
-                value={filters.state}
-                onChange={(e) => setFilters((f) => ({ ...f, state: e.target.value }))}
-              >
-                <option value="all">All states</option>
-                <option value="AWAITING_REPLY">Awaiting Reply</option>
-                <option value="COLLECTING_DETAILS">Collecting</option>
-                <option value="AWAITING_CONFIRMATION">Confirming</option>
-                <option value="RESOLVED">Resolved</option>
-                <option value="REMINDED">Reminded</option>
-                <option value="HANDED_TO_OPS">Handed to Ops</option>
-                <option value="HUMAN_TAKEOVER">Human Takeover</option>
-                <option value="OPTED_OUT">Opted Out</option>
-                <option value="CLOSED_POLITE">Closed Polite</option>
-              </select>
-              <select
-                className="select"
-                value={filters.language}
-                onChange={(e) => setFilters((f) => ({ ...f, language: e.target.value }))}
-              >
-                <option value="all">All languages</option>
-                <option value="en">English</option>
-                <option value="hinglish">Hinglish</option>
-                <option value="hi">Hindi (हिन्दी)</option>
-                <option value="ta">Tamil (தமிழ்)</option>
-              </select>
+              <div>
+                <label htmlFor="ops-filter-lang" className="sr-only">Filter by language</label>
+                <select
+                  id="ops-filter-lang"
+                  name="ops_filter_lang"
+                  className="select"
+                  value={filters.language}
+                  onChange={(e) => setFilters((f) => ({ ...f, language: e.target.value }))}
+                >
+                  <option value="all">All languages</option>
+                  <option value="en">English</option>
+                  <option value="hinglish">Hinglish</option>
+                  <option value="hi">Hindi</option>
+                  <option value="ta">Tamil</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="ops-filter-reason" className="sr-only">Filter by failure reason</label>
+                <select
+                  id="ops-filter-reason"
+                  name="ops_filter_reason"
+                  className="select"
+                  value={filters.reason_code}
+                  onChange={(e) => setFilters((f) => ({ ...f, reason_code: e.target.value }))}
+                >
+                  <option value="all">All reasons</option>
+                  <option value="CUSTOMER_NOT_REACHABLE">Not reachable</option>
+                  <option value="ADDRESS_ISSUE">Address issue</option>
+                  <option value="FUTURE_DELIVERY_REQUESTED">Future delivery</option>
+                  <option value="COD_NOT_READY">Cash not ready</option>
+                  <option value="CUSTOMER_REFUSED">Refused</option>
+                </select>
+              </div>
             </div>
-            <select
-              className="select"
-              value={filters.reason_code}
-              onChange={(e) => setFilters((f) => ({ ...f, reason_code: e.target.value }))}
-            >
-              <option value="all">All failure reasons</option>
-              <option value="CUSTOMER_NOT_REACHABLE">Customer Not Reachable</option>
-              <option value="ADDRESS_ISSUE">Address Issue</option>
-              <option value="FUTURE_DELIVERY_REQUESTED">Future Delivery Requested</option>
-              <option value="COD_NOT_READY">COD Not Ready</option>
-              <option value="CUSTOMER_REFUSED">Customer Refused</option>
-            </select>
           </div>
           <div className="queue-list">
             {items.length === 0 ? (
               <div className="empty-state">
-                No conversations yet. Open the <strong>WhatsApp Simulator</strong> tab or click <strong>Sync Open NDRs</strong>.
+                No conversations match. Open <strong>Live Demo</strong> or sync open NDRs from{' '}
+                <strong>System &amp; Sync</strong>.
               </div>
             ) : (
               items.map((c) => (
-                <div
+                <button
                   key={c.id}
+                  type="button"
                   className={`queue-item ${selectedId === c.id ? 'active' : ''}`}
                   onClick={() => setSelectedId(c.id)}
                 >
                   <div className="queue-top">
                     <span className="awb">{c.awb}</span>
-                    <span className={`badge ${stateBadgeClass(c.state)}`}>{c.state}</span>
+                    <span className={`badge ${stateBadgeClass(c.state)}`}>{labelState(c.state)}</span>
                   </div>
                   <div className="queue-meta">
-                    <strong>{c.brand}</strong> · ₹{c.cod_amount} · {c.language.toUpperCase()} · Attempt #{c.attempt_no}
+                    <strong>{c.brand}</strong> · ₹{c.cod_amount} · {labelLanguage(c.language)} · #{c.attempt_no}
                   </div>
                   <div className="queue-meta">
-                    <span>{c.reason_code}</span>
-                    {c.outcome_action && <span className="badge emerald">{c.outcome_action}</span>}
-                    {c.human_takeover && <span className="badge amber">OPS</span>}
+                    <span>{labelReason(c.reason_code)}</span>
+                    {c.outcome_action && <span className="badge emerald">{labelAction(c.outcome_action)}</span>}
+                    {c.human_takeover && <span className="badge amber">Ops</span>}
                   </div>
-                </div>
+                </button>
               ))
             )}
           </div>
         </section>
 
-        {/* CENTER: Conversation + X-Ray */}
-        <section className="panel">
-          <div className="panel-head">
-            <div>
+        {/* CENTER: Clean Conversation */}
+        <section className="panel" aria-label="Conversation view">
+          <div className="panel-head chat-head-row">
+            <div className="chat-head-info">
               {detail ? (
                 <>
-                  <span className="awb">{detail.awb}</span> · {detail.brand} ({detail.customer_name}, {detail.customer_phone_masked})
+                  <span className="awb">{detail.awb}</span>
+                  <span className="chat-head-sub">
+                    {detail.brand} · {displayCustomerName(detail.customer_name)} ({detail.customer_phone_masked})
+                  </span>
                 </>
               ) : (
                 'Conversation'
               )}
             </div>
-            {detail && (
-              <div className="btn-row">
-                {onOpenInSimulator && detail.state !== 'RESOLVED' && detail.state !== 'CLOSED_POLITE' && (
-                  <button
-                    className="btn"
-                    disabled={busy}
-                    onClick={() => onOpenInSimulator(detail.id)}
-                    title="Open this shipment in the WhatsApp Simulator to reply as the customer"
-                  >
-                    <MessageSquare size={12} />
-                    Reply as Customer
-                  </button>
-                )}
+            {detail && !isDetailTerminal && (
+              <div className="btn-row" style={{ flexWrap: 'nowrap' }}>
                 <button
-                  className="btn btn-amber"
-                  disabled={busy || detail.opted_out}
+                  className="btn btn-sm btn-amber"
+                  disabled={busy}
                   onClick={handleReminder}
-                  title="Enforces 1 reminder max, then hands off to ops"
+                  title="Sends max 1 reminder, then hands off to ops desk"
                 >
                   <Bell size={12} />
-                  Reminder ({detail.reminder_count}/1)
+                  Remind ({detail.reminder_count}/1)
                 </button>
                 <button
-                  className={`btn ${detail.human_takeover ? 'btn-primary' : ''}`}
-                  disabled={busy || detail.opted_out}
+                  className={`btn btn-sm ${detail.human_takeover ? 'btn-primary' : ''}`}
+                  disabled={busy}
                   onClick={handleTakeover}
                 >
                   {detail.human_takeover ? <UserCheck size={12} /> : <Hand size={12} />}
-                  {detail.human_takeover ? 'Release to AI' : 'Take Over'}
+                  {detail.human_takeover ? 'Release AI' : 'Take Over'}
                 </button>
               </div>
+            )}
+            {detail && isDetailTerminal && (
+              <span className={`badge ${stateBadgeClass(detail.state)}`}>
+                {labelState(detail.state)}
+              </span>
             )}
           </div>
 
           {!detail ? (
-            <div className="empty-state">Select a conversation to view chat and masked AI X-Ray.</div>
+            <div className="empty-state">Select a shipment from the queue to inspect its thread.</div>
           ) : (
             <>
-              <div className="chat-scroll">
+              <div className="chat-scroll wa-subtle-bg">
                 {(detail.state === 'AWAITING_REPLY' || detail.state === 'REMINDED') && (
                   <div className="state-banner info">
                     <span>
-                      Waiting on customer reply ({fmtWaitDuration(detail.updated_at)} elapsed) — AI responds automatically once they reply.
-                      {detail.state === 'REMINDED' && ' Reminder 1/1 already sent; next sweep hands off to Ops.'}
+                      Waiting on customer ({fmtWaitDuration(detail.updated_at)} elapsed).
+                      {detail.state === 'REMINDED' && ' Reminder 1/1 sent.'}
                     </span>
-                    {onOpenInSimulator && (
+                    {canReplyInDemo && (
                       <button
-                        className="btn btn-primary"
-                        style={{ padding: '4px 10px', fontSize: 11.5 }}
-                        onClick={() => onOpenInSimulator(detail.id)}
+                        className="btn btn-primary btn-sm"
+                        onClick={() => onOpenInSimulator?.(detail.id)}
                       >
-                        <MessageSquare size={11} />
+                        <MessageCircle size={12} />
                         Reply as Customer
                       </button>
                     )}
                   </div>
                 )}
+
+                {detail.state === 'COLLECTING_DETAILS' && canReplyInDemo && (
+                  <div className="state-banner info">
+                    <span>Collecting missing details from customer.</span>
+                    <button
+                      className="btn btn-primary btn-sm"
+                      onClick={() => onOpenInSimulator?.(detail.id)}
+                    >
+                      <MessageCircle size={12} />
+                      Continue in Demo
+                    </button>
+                  </div>
+                )}
+
                 {detail.state === 'AWAITING_CONFIRMATION' && (
                   <div className="state-banner warn">
-                    <span>
-                      Proposal sent — waiting for customer confirmation (e.g. &quot;Yes&quot;, &quot;ss&quot;, &quot;Haan sahi hai&quot;) before writing to TMS.
-                    </span>
-                  </div>
-                )}
-                {detail.payment_link && (
-                  <div className="toast">
-                    Payment link issued by TMS: <strong>{detail.payment_link}</strong>
-                  </div>
-                )}
-                {detail.messages.map((m) => (
-                  <div key={m.id} className={`bubble-wrap ${m.role}`}>
-                    <div className={`bubble ${m.role}`}>{m.text}</div>
-                    <div className="bubble-meta">
-                      <span>{m.role === 'human_ops' ? 'ops desk' : m.role}</span>
-                      <span>{fmtTime(m.created_at)}</span>
-                      {m.provider && <span>{m.provider}{m.model ? `/${m.model}` : ''}</span>}
-                      {m.latency_ms != null && <span>{m.latency_ms}ms</span>}
-                      {m.cost_inr > 0 && <span>₹{m.cost_inr.toFixed(4)}</span>}
-                      {m.guardrail_triggered && (
-                        <span className="badge rose">
-                          <ShieldAlert size={10} /> Guardrail
-                        </span>
-                      )}
-                      {m.masked_prompt_json && (
-                        <button
-                          className="xray-toggle"
-                          onClick={() =>
-                            setExpandedXray((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
-                          }
-                        >
-                          <Eye size={11} />
-                          {expandedXray[m.id] ? 'Hide' : 'Masked Prompt'}
-                        </button>
-                      )}
-                    </div>
-                    {expandedXray[m.id] && m.masked_prompt_json && (
-                      <pre className="xray-box">
-                        {JSON.stringify(m.masked_prompt_json, null, 2)}
-                      </pre>
+                    <span>Waiting for customer confirmation before writing to TMS.</span>
+                    {canReplyInDemo && (
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => onOpenInSimulator?.(detail.id)}
+                      >
+                        Confirm in Demo
+                      </button>
                     )}
                   </div>
-                ))}
+                )}
+
+                {detail.payment_link && (
+                  <div className="state-banner">
+                    Payment link issued: <strong>{detail.payment_link}</strong>
+                  </div>
+                )}
+
+                {detail.messages.map((m) => {
+                  const isCust = m.role === 'customer';
+                  const isOps = m.role === 'human_ops';
+                  return (
+                    <div key={m.id} className={`bubble-wrap ${m.role}`}>
+                      <div className={`bubble ${isCust ? 'customer' : isOps ? 'human_ops' : 'agent'}`}>
+                        {isOps && <div className="wa-ops-tag">Gurugram NDR Desk</div>}
+                        <div>{m.text}</div>
+                        <div className="wa-meta">
+                          <span>{fmtTime(m.created_at)}</span>
+                          {isCust && (
+                            <span className="wa-ticks">
+                              <CheckCheck size={12} />
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="bubble-meta">
+                        <span>{isCust ? 'Customer' : isOps ? 'Ops desk' : m.provider === 'gemini' ? 'AI agent' : 'Template'}</span>
+                        {m.guardrail_triggered && (
+                          <span className="badge rose">
+                            <ShieldAlert size={10} /> Guardrail
+                          </span>
+                        )}
+                        {m.masked_prompt_json && (
+                          <button
+                            className="xray-toggle"
+                            onClick={() =>
+                              setAudit({
+                                title: 'Masked Prompt Audit',
+                                subtitle: `${detail.awb} · ${m.provider ?? 'template'} / ${m.model ?? '—'}`,
+                                meta: [
+                                  { label: 'Latency', value: m.latency_ms != null ? `${m.latency_ms} ms` : '—' },
+                                  { label: 'Tokens', value: `${m.tokens_in} in / ${m.tokens_out} out` },
+                                  { label: 'Cost', value: `₹${m.cost_inr.toFixed(4)}` },
+                                ],
+                                json: m.masked_prompt_json!,
+                              })
+                            }
+                          >
+                            <Eye size={11} />
+                            Audit Prompt
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-              <div className="composer">
-                <input
-                  className="input"
-                  placeholder={
-                    detail.opted_out
-                      ? 'Customer opted out — outbound messaging legally blocked'
-                      : 'Send manual reply as Gurugram NDR desk (auto-pauses AI)...'
-                  }
-                  disabled={detail.opted_out || busy}
-                  value={opsText}
-                  onChange={(e) => setOpsText(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleOpsSend()}
-                />
-                <button
-                  className="btn btn-primary"
-                  disabled={detail.opted_out || busy || !opsText.trim()}
-                  onClick={handleOpsSend}
-                >
-                  <Send size={13} />
-                  Send
-                </button>
-              </div>
+
+              {isDetailTerminal ? (
+                <div className="terminal-footer">
+                  <ShieldCheck size={14} />
+                  <span>
+                    {detail.opted_out
+                      ? 'Customer opted out (STOP) — outbound messaging is legally blocked.'
+                      : detail.state === 'RESOLVED'
+                        ? `Resolved (${labelAction(detail.outcome_action || '')}) and committed synchronously to TMS.`
+                        : 'Conversation closed politely — no TMS write-back.'}
+                  </span>
+                </div>
+              ) : (
+                <div className="composer">
+                  <label htmlFor="ops-reply-input" className="sr-only">Manual ops reply</label>
+                  <input
+                    id="ops-reply-input"
+                    name="ops_reply_input"
+                    className="input"
+                    placeholder="Reply manually as Gurugram NDR desk (auto-pauses AI)..."
+                    disabled={busy}
+                    value={opsText}
+                    onChange={(e) => setOpsText(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && handleOpsSend()}
+                  />
+                  <button
+                    className="btn btn-primary"
+                    disabled={busy || !opsText.trim()}
+                    onClick={handleOpsSend}
+                  >
+                    <Send size={13} />
+                    Send
+                  </button>
+                </div>
+              )}
             </>
           )}
         </section>
 
-        {/* RIGHT: Timeline & Writeback Ledger */}
-        <section className="panel">
+        {/* RIGHT: Clean Shipment Timeline & Write-Back Ledger */}
+        <section className="panel" aria-label="Shipment timeline and ledger">
           <div className="panel-head">
-            <span>Timeline & Writeback Ledger</span>
+            <span>Timeline &amp; Ledger</span>
+            {detail && <span className="tl-time">{detail.timeline_events.length} events</span>}
           </div>
           {!detail ? (
-            <div className="empty-state">Select a shipment to inspect events and idempotency proofs.</div>
+            <div className="empty-state">Select a shipment to inspect events and write-back proof.</div>
           ) : (
             <div className="timeline-scroll">
               {detail.writeback_ledger.length > 0 && (
-                <div>
-                  <div className="kpi-label" style={{ marginBottom: 6 }}>
-                    Writeback Ledger ({detail.writeback_ledger.length})
-                  </div>
+                <div className="tl-section">
+                  <div className="field-label">TMS Write-Back Proof</div>
                   {detail.writeback_ledger.map((l) => (
-                    <div key={l.idempotency_key} className="ledger-card" style={{ marginBottom: 6 }}>
+                    <div key={l.idempotency_key} className="ledger-card">
                       <div className="queue-top">
-                        <strong>{l.action}</strong>
+                        <strong>{labelAction(l.action)}</strong>
                         <span className={`badge ${l.reconciled ? 'indigo' : l.status === 'COMMITTED' ? 'emerald' : 'rose'}`}>
-                          {l.status}
+                          {l.reconciled ? 'Reconciled' : l.status === 'COMMITTED' ? 'Committed' : l.status}
                         </span>
                       </div>
-                      <div className="tl-time" style={{ wordBreak: 'break-all', marginTop: 3 }}>
-                        Key: {l.idempotency_key}
+                      <div className="tl-time" style={{ marginTop: 3 }}>
+                        HTTP {l.http_status ?? '—'} · {l.attempts} attempt(s)
                       </div>
-                      <div className="tl-time" style={{ marginTop: 2 }}>
-                        HTTP {l.http_status ?? '—'} · Attempts: {l.attempts} · Reconciled: {l.reconciled ? 'Yes' : 'No'}
-                      </div>
+                      <button
+                        className="xray-toggle"
+                        style={{ marginTop: 5 }}
+                        onClick={() =>
+                          setAudit({
+                            title: 'TMS Write-Back Ledger Entry',
+                            subtitle: `${detail.awb} · ${labelAction(l.action)}`,
+                            meta: [
+                              { label: 'Status', value: l.status },
+                              { label: 'HTTP', value: String(l.http_status ?? '—') },
+                              { label: 'Attempts', value: String(l.attempts) },
+                              { label: 'Reconciled', value: l.reconciled ? 'Yes' : 'No' },
+                            ],
+                            json: {
+                              idempotency_key: l.idempotency_key,
+                              payload: l.payload_json,
+                              last_error: l.last_error,
+                              updated_at: l.updated_at,
+                            },
+                          })
+                        }
+                      >
+                        <Eye size={11} />
+                        Inspect Ledger Key
+                      </button>
                     </div>
                   ))}
                 </div>
               )}
 
-              <div className="kpi-label">Shipment Timeline ({detail.timeline_events.length})</div>
-              {detail.timeline_events.map((ev) => (
-                <div key={ev.id} className="tl-event">
-                  <div className="tl-top">
-                    <span className="badge slate">{ev.event_type}</span>
-                    <span className="tl-time">{fmtTime(ev.created_at)}</span>
-                  </div>
-                  <div className="tl-summary">{ev.summary}</div>
-                  {ev.details_json && (
-                    <>
+              <div className="tl-section">
+                <div className="field-label">Event History</div>
+                {detail.timeline_events.map((ev) => (
+                  <div key={ev.id} className="tl-event">
+                    <div className="tl-top">
+                      <span className="tl-ev-title">{labelEvent(ev.event_type)}</span>
+                      <span className="tl-time">{fmtTime(ev.created_at)}</span>
+                    </div>
+                    <div className="tl-summary">{ev.summary}</div>
+                    {ev.details_json && (
                       <button
                         className="xray-toggle"
                         style={{ marginTop: 4 }}
                         onClick={() =>
-                          setExpandedEvent((prev) => ({ ...prev, [ev.id]: !prev[ev.id] }))
+                          setAudit({
+                            title: labelEvent(ev.event_type),
+                            subtitle: `${detail.awb} · ${fmtTime(ev.created_at)}`,
+                            json: ev.details_json!,
+                          })
                         }
                       >
                         <Eye size={10} />
-                        {expandedEvent[ev.id] ? 'Hide details' : 'Inspect JSON'}
+                        Inspect JSON
                       </button>
-                      {expandedEvent[ev.id] && (
-                        <pre className="xray-box">{JSON.stringify(ev.details_json, null, 2)}</pre>
-                      )}
-                    </>
-                  )}
-                </div>
-              ))}
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </section>
       </div>
-    </>
+
+      {/* Wide Slide-Over Audit Inspector Drawer (no clipped inline JSON!) */}
+      {audit && (
+        <div
+          className="drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={audit.title}
+          onClick={() => setAudit(null)}
+        >
+          <div className="drawer-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-head">
+              <div>
+                <div className="drawer-title">{audit.title}</div>
+                {audit.subtitle && <div className="tl-time">{audit.subtitle}</div>}
+              </div>
+              <button className="btn btn-sm" onClick={() => setAudit(null)} aria-label="Close inspector">
+                <X size={14} />
+                Close
+              </button>
+            </div>
+            {audit.meta && (
+              <div className="drawer-meta-grid">
+                {audit.meta.map((m) => (
+                  <div key={m.label} className="drawer-meta-item">
+                    <span className="tl-time">{m.label}</span>
+                    <strong>{m.value}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+            <pre className="drawer-json">{JSON.stringify(audit.json, null, 2)}</pre>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

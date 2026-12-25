@@ -105,6 +105,8 @@ export interface OpsMetrics {
   guardrail_blocks: number;
   by_reason: Record<string, number>;
   by_language: Record<string, number>;
+  by_state?: Record<string, number>;
+  by_brand: Record<string, { total: number; rescued: number; rto: number }>;
   tms_reliability: {
     total_requests: number;
     retries: number;
