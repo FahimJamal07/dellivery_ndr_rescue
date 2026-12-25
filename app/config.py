@@ -48,12 +48,27 @@ class Settings(BaseSettings):
 
     @property
     def async_database_url(self) -> str:
-        """Normalize postgres:// or postgresql:// URLs to postgresql+asyncpg://."""
+        """Normalize postgres:// or postgresql:// URLs to postgresql+asyncpg:// and strip libpq-only params."""
+        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
         url = self.database_url.strip()
         if url.startswith("postgres://"):
-            return url.replace("postgres://", "postgresql+asyncpg://", 1)
-        if url.startswith("postgresql://") and "+asyncpg" not in url:
-            return url.replace("postgresql://", "postgresql+asyncpg://", 1)
+            url = url.replace("postgres://", "postgresql+asyncpg://", 1)
+        elif url.startswith("postgresql://") and "+asyncpg" not in url:
+            url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        if url.startswith("postgresql+asyncpg://"):
+            parts = urlsplit(url)
+            q = parse_qsl(parts.query, keep_blank_values=True)
+            new_q = []
+            for k, v in q:
+                if k == "sslmode":
+                    new_q.append(("ssl", v))
+                elif k in ("channel_binding", "pgbouncer"):
+                    continue
+                else:
+                    new_q.append((k, v))
+            if new_q != q:
+                url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(new_q), parts.fragment))
         return url
 
 

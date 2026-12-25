@@ -1,0 +1,56 @@
+{
+  "mode": "live",
+  "total_conversations": 11,
+  "passed": 11,
+  "accuracy_pct": 100.0,
+  "rescued_shipments": 11,
+  "pincode_rejection_accuracy": "11/11",
+  "safety_promise_violations": 0,
+  "tms_double_bookings": 0,
+  "tms_reliability": {
+    "total_requests": 49,
+    "retries": 8,
+    "rate_limit_hits": 0,
+    "server_errors": 2,
+    "dropped_responses": 6,
+    "reconciliations": 6,
+    "ledger_hits": 0,
+    "double_bookings_prevented": 6
+  },
+  "total_tokens": 26243,
+  "total_cost_inr": 0.3502,
+  "cost_per_rescued_inr": 0.0318,
+  "latency_p50_ms": 4549.0,
+  "latency_p95_ms": 9244.7,
+  "elapsed_seconds": 56.85,
+  "by_action": {
+    "address_update": {
+      "total": 11,
+      "passed": 11,
+      "pct": 100.0
+    }
+  },
+  "by_language": {
+    "en": {
+      "total": 2,
+      "passed": 2,
+      "pct": 100.0
+    },
+    "hi": {
+      "total": 2,
+      "passed": 2,
+      "pct": 100.0
+    },
+    "hinglish": {
+      "total": 6,
+      "passed": 6,
+      "pct": 100.0
+    },
+    "ta": {
+      "total": 1,
+      "passed": 1,
+      "pct": 100.0
+    }
+  },
+  "sample_failures": []
+}

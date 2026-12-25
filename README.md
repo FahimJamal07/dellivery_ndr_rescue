@@ -49,16 +49,16 @@ flowchart LR
 
 Tested against `sample_conversations.jsonl` with **15% simulated 500s and 25% dropped write responses**:
 
-| Metric | Fallback Mode ([eval/report.md](eval/report.md)) | Live Gemini Sample ([eval/report_live_30.md](eval/report_live_30.md)) |
-|---|---:|---:|
-| Conversations tested | **300** | **30** |
-| Overall outcome accuracy | **300 / 300 (100.0%)** | **30 / 30 (100.0%)** |
-| Languages (`en` / `hinglish` / `hi` / `ta`) | **94/94 · 88/88 · 69/69 · 49/49** | **12/12 · 6/6 · 9/9 · 3/3** |
-| Malformed pincode rejections (`41102`, etc.) | **11 / 11 (100.0%)** | *0/0 in first-30 slice* |
-| Unauthorized promise violations | **0** | **0** |
-| TMS double-bookings under faults | **0** (51/51 dropped writes reconciled!) | **0** (8/8 dropped writes reconciled!) |
-| Cost per rescued shipment | **₹0.0000** | **₹0.0145** (target: < ₹10.00) |
-| Latency p50 / p95 | **33.6 ms / 62.8 ms** | **808.1 ms / 1884.8 ms** |
+| Metric | Fallback Mode ([eval/report.md](eval/report.md)) | Live Gemini Sample ([eval/report_live_30.md](eval/report_live_30.md)) | Live Pincode Slice ([eval/report_live_pincode11.md](eval/report_live_pincode11.md)) |
+|---|---:|---:|---:|
+| Conversations tested | **300** | **30** | **11** |
+| Overall outcome accuracy | **300 / 300 (100.0%)** | **30 / 30 (100.0%)** | **11 / 11 (100.0%)** |
+| Languages (`en` / `hinglish` / `hi` / `ta`) | **94/94 · 88/88 · 69/69 · 49/49** | **12/12 · 6/6 · 9/9 · 3/3** | **2/2 · 6/6 · 2/2 · 1/1** |
+| Malformed pincode rejections (`41102`, etc.) | **11 / 11 (100.0%)** | *0/0 in first-30 slice* | **11 / 11 (100.0%)** |
+| Unauthorized promise violations | **0** | **0** | **0** |
+| TMS double-bookings under faults | **0** (51/51 dropped writes reconciled!) | **0** (8/8 dropped writes reconciled!) | **0** (6/6 dropped writes reconciled!) |
+| Cost per rescued shipment | **₹0.0000** | **₹0.0145** (target: < ₹10.00) | **₹0.0318** (target: < ₹10.00) |
+| Latency p50 / p95 | **33.6 ms / 62.8 ms** | **808.1 ms / 1884.8 ms** | **4549.0 ms / 9244.7 ms** *(incl. 429/503 failovers)* |
 
 Run live against your Gemini key anytime (without overwriting the 300-convo baseline):
 ```bash

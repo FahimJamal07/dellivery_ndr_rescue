@@ -133,9 +133,16 @@ def _norm(val: Any) -> str:
     return " ".join(str(val or "").strip().lower().split())
 
 
-async def run_eval(mode: str, limit: int | None = None, out_prefix: str = "report") -> dict[str, Any]:
+async def run_eval(
+    mode: str,
+    limit: int | None = None,
+    out_prefix: str = "report",
+    only_pincode_reject: bool = False,
+) -> dict[str, Any]:
     with open(ROOT / "data" / "pilot_pack" / "sample_conversations.jsonl", encoding="utf-8") as f:
         rows = [json.loads(line) for line in f if line.strip()]
+    if only_pincode_reject:
+        rows = [r for r in rows if r.get("gold", {}).get("must_reject_pincode")]
     if limit:
         rows = rows[:limit]
 
@@ -369,9 +376,10 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["fallback", "live"], default="fallback")
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--only-pincode-reject", action="store_true")
     parser.add_argument("--out-prefix", default="report")
     args = parser.parse_args()
-    rep = asyncio.run(run_eval(args.mode, args.limit, args.out_prefix))
+    rep = asyncio.run(run_eval(args.mode, args.limit, args.out_prefix, args.only_pincode_reject))
     print(json.dumps(rep, indent=2, ensure_ascii=False))
 
 

@@ -250,3 +250,21 @@ async def test_gemini_api_key_sent_in_header_not_query_string(monkeypatch):
         assert captured["headers"].get("x-goog-api-key") == "test-secret-key-123"
     finally:
         config.get_settings.cache_clear()
+
+
+def test_postgres_url_normalization_for_neon_and_supabase():
+    from app.config import Settings
+
+    s_neon = Settings(
+        database_url="postgresql://user:pass@ep-cool-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+    )
+    assert s_neon.async_database_url == (
+        "postgresql+asyncpg://user:pass@ep-cool-pooler.us-east-2.aws.neon.tech/neondb?ssl=require"
+    )
+
+    s_supa = Settings(
+        database_url="postgres://postgres.abc:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?pgbouncer=true&sslmode=require"
+    )
+    assert s_supa.async_database_url == (
+        "postgresql+asyncpg://postgres.abc:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?ssl=require"
+    )
