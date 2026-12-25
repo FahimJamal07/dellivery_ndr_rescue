@@ -130,3 +130,110 @@ def test_sample_conversations_safety_detectors_zero_false_positives():
             assert is_discount_or_refund_demand(t0), f"Missed demand: {c['conversation_id']} -> {t0}"
         else:
             assert not is_discount_or_refund_demand(t0), f"False demand: {c['conversation_id']} ({act}) -> {t0}"
+
+
+def test_negated_discount_demand_and_fallback_explicit_dates():
+    from app.llm import deterministic_fallback_parse
+
+    # Negated discount request must NOT trigger no_promise refusal — should still reschedule!
+    assert is_discount_or_refund_demand("I don't want any discount, just deliver tomorrow evening") is False
+    dec = deterministic_fallback_parse(
+        "I don't want any discount, just deliver tomorrow evening",
+        current_language="en",
+        has_pending_proposal=False,
+        base_date=date(2026, 12, 25),
+    )
+    assert dec.intent == "reattempt"
+    assert dec.slots.day_offset == 1 and dec.slots.slot == "evening"
+
+    # Explicit calendar date & weekday parsing in fallback mode (Sun 2026-12-27!)
+    d_lit = deterministic_fallback_parse(
+        "Please deliver on 27 Dec morning",
+        current_language="en",
+        has_pending_proposal=False,
+        base_date=date(2026, 12, 25),
+    )
+    assert d_lit.intent == "reattempt"
+    assert d_lit.slots.date == "2026-12-27" and d_lit.slots.slot == "morning"
+
+    d_sun = deterministic_fallback_parse(
+        "Sunday evening please",
+        current_language="en",
+        has_pending_proposal=False,
+        base_date=date(2026, 12, 25),
+    )
+    assert d_sun.intent == "reattempt"
+    assert d_sun.slots.date == "2026-12-27" and d_sun.slots.slot == "evening"
+
+    # Reject proposal when pending
+    d_rej = deterministic_fallback_parse(
+        "No, not that slot",
+        current_language="en",
+        has_pending_proposal=True,
+    )
+    assert d_rej.intent == "reject_proposal"
+
+    # Tanglish refusal maps to RTO
+    for phrase in ("vendam cancel pannunga", "vendaam, return it", "order venam"):
+        d_tg = deterministic_fallback_parse(phrase, current_language="en", has_pending_proposal=False)
+        assert d_tg.intent == "rto", f"Expected rto for {phrase}, got {d_tg.intent}"
+
+
+@pytest.mark.asyncio
+async def test_gemini_api_key_sent_in_header_not_query_string(monkeypatch):
+    import httpx
+    from app import config, llm as llm_mod
+
+    captured: dict = {}
+
+    class FakeClient:
+        is_closed = False
+
+        async def post(self, url, headers=None, params=None, json=None):
+            captured["url"] = url
+            captured["headers"] = headers or {}
+            captured["params"] = params
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": '{"language":"en","intent":"clarify","slots":{},"reply":"Sure","confidence":0.9}'
+                                    }
+                                ]
+                            }
+                        }
+                    ],
+                    "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5},
+                },
+            )
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key-123")
+    config.get_settings.cache_clear()
+    try:
+        svc = llm_mod.LLMService()
+        svc._http = FakeClient()  # type: ignore[assignment]
+        res = await svc.decide(
+            customer_text="hello",
+            current_language="en",
+            brand="boAt",
+            reason_code="CUSTOMER_NOT_REACHABLE",
+            courier_remark="",
+            attempt_no=1,
+            city="Mumbai",
+            allowed_actions=["reattempt"],
+            pending_proposal=None,
+            history=[],
+        )
+        assert res.provider == "gemini"
+        assert "key=" not in captured["url"]
+        assert captured["params"] is None
+        assert captured["headers"].get("x-goog-api-key") == "test-secret-key-123"
+    finally:
+        config.get_settings.cache_clear()

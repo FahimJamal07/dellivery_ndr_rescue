@@ -133,7 +133,7 @@ def _norm(val: Any) -> str:
     return " ".join(str(val or "").strip().lower().split())
 
 
-async def run_eval(mode: str, limit: int | None = None) -> dict[str, Any]:
+async def run_eval(mode: str, limit: int | None = None, out_prefix: str = "report") -> dict[str, Any]:
     with open(ROOT / "data" / "pilot_pack" / "sample_conversations.jsonl", encoding="utf-8") as f:
         rows = [json.loads(line) for line in f if line.strip()]
     if limit:
@@ -323,7 +323,7 @@ async def run_eval(mode: str, limit: int | None = None) -> dict[str, Any]:
         "sample_failures": failures[:15],
     }
 
-    (ROOT / "eval" / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    (ROOT / "eval" / f"{out_prefix}.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
 
     md_lines = [
         f"# G1 Evaluation Report ({mode} mode)",
@@ -359,7 +359,7 @@ async def run_eval(mode: str, limit: int | None = None) -> dict[str, Any]:
         for fail in failures[:10]:
             md_lines.append(f"- `{fail['id']}` ({fail['action']}, {fail['lang']}): {fail['reason']}")
 
-    (ROOT / "eval" / "report.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+    (ROOT / "eval" / f"{out_prefix}.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
     await tms_client.aclose()
     await eng.dispose()
     return report
@@ -369,8 +369,9 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["fallback", "live"], default="fallback")
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--out-prefix", default="report")
     args = parser.parse_args()
-    rep = asyncio.run(run_eval(args.mode, args.limit))
+    rep = asyncio.run(run_eval(args.mode, args.limit, args.out_prefix))
     print(json.dumps(rep, indent=2, ensure_ascii=False))
 
 

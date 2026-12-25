@@ -84,6 +84,11 @@ async def test_eval_hooks_and_ops_api_end_to_end():
             assert sw1.status_code == 200 and sw1.json()["reminded"] == 1
             sw2 = await ac.post("/api/ops/sweep-reminders?min_idle_seconds=0")
             assert sw2.status_code == 200 and sw2.json()["handed_to_ops"] == 1
+
+            # 8. Metrics include by_brand breakdown & config status exposes active_in_flight
+            assert "boAt" in mj["by_brand"]
+            cfg = await ac.get("/api/config/status")
+            assert cfg.status_code == 200 and cfg.json()["background_status"]["active_in_flight"] == 0
     finally:
         main_mod.app.dependency_overrides.clear()
         await tms.aclose()

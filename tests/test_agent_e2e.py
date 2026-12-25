@@ -239,3 +239,44 @@ async def test_opt_out_reminder_cap_human_takeover_and_safety():
         await s.commit()
     await tms.aclose()
     await eng.dispose()
+
+
+@pytest.mark.asyncio
+async def test_out_of_window_date_clears_stale_proposal_and_post_resolve_ack():
+    eng, sm, mock, tms, orch = await _setup()
+    fri = date(2026, 12, 25)
+    async with sm() as s:
+        conv, _ = await orch.start_conversation(s, awb="DLV1", tms_api_key="k1")
+        # Turn 1: valid proposal (tomorrow evening)
+        await orch.handle_customer_message(
+            s, conv=conv, text="Tomorrow evening", base_date=fri, force_fallback=True
+        )
+        assert conv.state == "AWAITING_CONFIRMATION"
+        assert conv.pending_proposal and conv.pending_proposal["ready_to_confirm"] is True
+
+        # Turn 2: out-of-window date must DOWNGRADE stale ready_to_confirm proposal!
+        await orch.handle_customer_message(
+            s, conv=conv, text="Actually 30 Dec evening", base_date=fri, force_fallback=True
+        )
+        assert conv.state == "COLLECTING_DETAILS"
+        assert conv.pending_proposal and conv.pending_proposal["ready_to_confirm"] is False
+
+        # Turn 3: bare "ok" must NOT commit the old tomorrow-evening slot!
+        await orch.handle_customer_message(s, conv=conv, text="ok", base_date=fri, force_fallback=True)
+        assert len(mock.write_posts) == 0
+
+        # Turn 4 & 5: valid slot + confirm + post-resolve pure thanks causes 0 extra writes
+        await orch.handle_customer_message(
+            s, conv=conv, text="Saturday morning", base_date=fri, force_fallback=True
+        )
+        assert conv.state == "AWAITING_CONFIRMATION"
+        await orch.handle_customer_message(s, conv=conv, text="Yes, correct", base_date=fri, force_fallback=True)
+        assert conv.state == "RESOLVED"
+        assert len(mock.write_posts) == 1
+
+        ack = await orch.handle_customer_message(s, conv=conv, text="Thanks!", base_date=fri, force_fallback=True)
+        assert len(ack) == 1 and "already saved" in ack[0].lower()
+        assert len(mock.write_posts) == 1
+        await s.commit()
+    await tms.aclose()
+    await eng.dispose()
