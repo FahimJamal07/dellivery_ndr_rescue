@@ -2,7 +2,9 @@
 
 Multilingual WhatsApp-style COD Non-Delivery Report (NDR) recovery agent, resilient multi-tenant TMS integration, and real-time Ops Console — built for **India AI Open Round 2 (Forward Deployed Engineer · Build)**.
 
+- **Live Demo & Ops Console:** https://dellivery-ndr-rescue-nho3.onrender.com *(Render Docker + Neon PostgreSQL 18.7, `EVAL_HOOKS_ENABLED=true`, 5-min uptime pinger on `/healthz`)*
 - **Discovery Note (M1):** [docs/discovery.md](docs/discovery.md)
+- **Walkthrough Cheat Sheet:** [docs/walkthrough.md](docs/walkthrough.md)
 - **G1 Evaluation Report:** [eval/report.md](eval/report.md)
 
 ---
