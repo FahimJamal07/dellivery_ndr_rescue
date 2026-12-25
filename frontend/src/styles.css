@@ -1292,6 +1292,74 @@ body,
   font-size: 10.5px;
 }
 
+.turn-trail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.turn-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  flex-wrap: wrap;
+}
+
+.turn-tag {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 700;
+  font-size: 10px;
+  background: var(--indigo-soft);
+  color: var(--indigo);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.turn-model {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.turn-meta {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.trace-http-list {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: #065f46;
+}
+
+.mini-event-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.mini-event-btn {
+  width: 100%;
+  border: 1px solid transparent;
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+}
+
+.mini-event-btn:hover {
+  background: #eef2ff;
+  border-color: #c7d2fe;
+}
+
+.mini-event-detail {
+  padding: 6px 8px 8px;
+  font-size: 11px;
+  color: #475569;
+  background: #f8fafc;
+  border-radius: 0 0 6px 6px;
+  border-top: 1px dashed #cbd5e1;
+}
+
 /* ---- Ops Console (Above-the-Fold Workbench!) ---- */
 .ops-root {
   display: flex;

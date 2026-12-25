@@ -116,6 +116,8 @@ export function Simulator({
   const [convId, setConvId] = useState<string | null>(() => localStorage.getItem(STORAGE_CONV_KEY));
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
+  const [showWritePayload, setShowWritePayload] = useState(false);
+  const [expandedEvId, setExpandedEvId] = useState<number | null>(null);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -224,7 +226,7 @@ export function Simulator({
     [activeScenario]
   );
 
-  // Extract latest AI decision metadata for the live Glass-Box Trace
+  // Extract latest AI message AND latest message that actually called Gemini / has masked_prompt_json
   const latestAiMsg: ChatMessage | undefined = useMemo(() => {
     if (!detail) return undefined;
     for (let i = detail.messages.length - 1; i >= 0; i--) {
@@ -234,7 +236,30 @@ export function Simulator({
     return undefined;
   }, [detail]);
 
+  const latestPromptMsg: ChatMessage | undefined = useMemo(() => {
+    if (!detail) return undefined;
+    for (let i = detail.messages.length - 1; i >= 0; i--) {
+      const m = detail.messages[i];
+      if (m.role === 'agent' && m.masked_prompt_json) return m;
+    }
+    return undefined;
+  }, [detail]);
+
+  const agentTurns = useMemo(
+    () => (detail?.messages || []).filter((m) => m.role === 'agent'),
+    [detail]
+  );
+
   const latestWriteback = detail?.writeback_ledger?.[detail.writeback_ledger.length - 1];
+  const writebackTrace: string[] = useMemo(() => {
+    if (!detail) return [];
+    const ev = [...detail.timeline_events]
+      .reverse()
+      .find((e) => e.event_type === 'WRITEBACK_COMMITTED' || e.event_type === 'WRITEBACK_RECONCILED' || e.event_type === 'OPT_OUT_COMMITTED');
+    const rawTrace = ev?.details_json?.trace;
+    return Array.isArray(rawTrace) ? rawTrace.map(String) : [];
+  }, [detail]);
+
   const lastCustomerMsg = useMemo(() => {
     if (!detail) return undefined;
     for (let i = detail.messages.length - 1; i >= 0; i--) {
@@ -243,7 +268,7 @@ export function Simulator({
     return undefined;
   }, [detail]);
 
-  const scrubbedText = String(latestAiMsg?.masked_prompt_json?.customer_message_scrubbed ?? '');
+  const scrubbedText = String(latestPromptMsg?.masked_prompt_json?.customer_message_scrubbed ?? '');
   const piiRedacted = scrubbedText.includes('_REDACTED]');
   const validationEvents = useMemo(
     () =>
@@ -554,10 +579,13 @@ export function Simulator({
           ) : (
             <div className="trace-body">
               <div className="trace-shipment">
-                <div>
-                  <strong>{detail.brand}</strong> · {detail.awb}
+                <div className="queue-top">
+                  <strong>{detail.brand} · {detail.awb}</strong>
+                  <span className="badge slate">
+                    ₹{(detail.total_cost_inr || 0).toFixed(4)} · {(detail.total_tokens_in || 0) + (detail.total_tokens_out || 0)} tok
+                  </span>
                 </div>
-                <div className="trace-sub">
+                <div className="trace-sub" style={{ marginTop: 2 }}>
                   {labelReason(detail.reason_code)} · ₹{detail.cod_amount} COD · Attempt #{detail.attempt_no}
                 </div>
               </div>
@@ -569,21 +597,19 @@ export function Simulator({
                     <div className="stage-label">1. Language &amp; Script</div>
                     <div className="stage-val">
                       {labelLanguage(detail.language)}
-                      {lastCustomerMsg?.language ? ` (detected on reply)` : ' (opener default)'}
+                      {lastCustomerMsg?.language ? ` (detected from "${lastCustomerMsg.text.slice(0, 22)}${lastCustomerMsg.text.length > 22 ? '…' : ''}")` : ' (opener default)'}
                     </div>
                   </div>
                 </div>
 
-                <div className={`trace-stage ${latestAiMsg?.masked_prompt_json ? 'lit' : ''}`}>
+                <div className={`trace-stage ${latestPromptMsg || lastCustomerMsg ? 'lit' : ''}`}>
                   <span className="stage-dot" />
                   <div className="stage-content">
                     <div className="stage-label">2. PII Scrubbing</div>
                     <div className="stage-val">
-                      {latestAiMsg?.masked_prompt_json
-                        ? piiRedacted
-                          ? 'Phone/email/UPI scrubbed before LLM'
-                          : 'Clean — stored phone/address never sent'
-                        : 'Waiting for customer reply'}
+                      {piiRedacted
+                        ? 'Phone/email/UPI scrubbed before LLM'
+                        : `Stored phone (${detail.customer_phone_masked}) & address never sent to AI`}
                     </div>
                   </div>
                 </div>
@@ -591,19 +617,31 @@ export function Simulator({
                 <div className={`trace-stage ${latestAiMsg ? 'lit' : ''}`}>
                   <span className="stage-dot" />
                   <div className="stage-content">
-                    <div className="stage-label">3. Decision Engine</div>
+                    <div className="stage-label">3. Decision Engine (Per Turn)</div>
                     <div className="stage-val">
-                      {latestAiMsg ? (
-                        <>
-                          {latestAiMsg.provider === 'gemini' ? 'Gemini AI' : 'Deterministic rule'}
-                          {latestAiMsg.latency_ms != null ? ` · ${latestAiMsg.latency_ms}ms` : ''}
-                          {latestAiMsg.cost_inr > 0 ? ` · ₹${latestAiMsg.cost_inr.toFixed(4)}` : ''}
-                          {latestAiMsg.guardrail_triggered && (
-                            <span className="badge rose" style={{ marginLeft: 6 }}>
-                              <ShieldAlert size={10} /> Guardrail blocked
-                            </span>
-                          )}
-                        </>
+                      {agentTurns.length > 0 ? (
+                        <div className="turn-trail">
+                          {agentTurns.map((m, idx) => (
+                            <div key={m.id} className="turn-row">
+                              <span className="turn-tag">T{idx + 1}</span>
+                              <span className="turn-model">
+                                {m.provider === 'gemini'
+                                  ? m.model || 'gemini'
+                                  : m.model || 'template'}
+                              </span>
+                              <span className="turn-meta">
+                                {m.provider === 'gemini'
+                                  ? `${m.latency_ms ?? 0}ms · ₹${m.cost_inr.toFixed(4)}`
+                                  : '0 LLM calls · ₹0'}
+                              </span>
+                              {m.guardrail_triggered && (
+                                <span className="badge rose">
+                                  <ShieldAlert size={9} /> Blocked
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
                       ) : (
                         'Opener template sent (₹0)'
                       )}
@@ -618,7 +656,7 @@ export function Simulator({
                     <div className="stage-val">
                       {validationEvents.length > 0 ? (
                         <ul className="stage-list">
-                          {validationEvents.slice(-3).map((ev) => (
+                          {validationEvents.slice(-4).map((ev) => (
                             <li key={ev.id}>{ev.summary}</li>
                           ))}
                         </ul>
@@ -636,15 +674,35 @@ export function Simulator({
                     <div className="stage-val">
                       {latestWriteback ? (
                         <>
-                          <span className="badge emerald">
-                            <ShieldCheck size={10} /> {labelAction(latestWriteback.action)} · {latestWriteback.status}
-                          </span>
+                          <div className="btn-row" style={{ marginTop: 2 }}>
+                            <span className="badge emerald">
+                              <ShieldCheck size={10} /> {labelAction(latestWriteback.action)} · {latestWriteback.status}
+                            </span>
+                            <button
+                              className="xray-toggle"
+                              onClick={() => setShowWritePayload((v) => !v)}
+                            >
+                              {showWritePayload ? 'Hide payload' : 'View payload'}
+                            </button>
+                          </div>
                           <div className="trace-mono">
                             Key: {latestWriteback.idempotency_key}
                           </div>
                           <div className="trace-sub">
-                            Attempts: {latestWriteback.attempts} · Reconciled: {latestWriteback.reconciled ? 'Yes' : 'No'}
+                            HTTP {latestWriteback.http_status ?? '—'} · Attempts: {latestWriteback.attempts} · Reconciled: {latestWriteback.reconciled ? 'Yes' : 'No'}
                           </div>
+                          {writebackTrace.length > 0 && (
+                            <ul className="stage-list trace-http-list">
+                              {writebackTrace.map((line, i) => (
+                                <li key={i}>{line}</li>
+                              ))}
+                            </ul>
+                          )}
+                          {showWritePayload && (
+                            <pre className="xray-box" style={{ maxHeight: 140 }}>
+                              {JSON.stringify(latestWriteback.payload_json, null, 2)}
+                            </pre>
+                          )}
                         </>
                       ) : (
                         'No write until customer confirms'
@@ -654,31 +712,57 @@ export function Simulator({
                 </div>
               </div>
 
-              {latestAiMsg?.masked_prompt_json && (
+              {latestPromptMsg?.masked_prompt_json && (
                 <div className="trace-json-section">
                   <button
                     className="btn"
                     style={{ width: '100%', justifyContent: 'center' }}
                     onClick={() => setShowRawJson((v) => !v)}
                   >
-                    {showRawJson ? 'Hide Masked Prompt JSON' : 'Show Masked Prompt JSON'}
+                    {showRawJson
+                      ? 'Hide Last Masked Prompt JSON'
+                      : `Inspect Last Masked Prompt JSON (${latestPromptMsg.model || 'LLM'})`}
                   </button>
                   {showRawJson && (
                     <pre className="xray-box" style={{ maxHeight: 220 }}>
-                      {JSON.stringify(latestAiMsg.masked_prompt_json, null, 2)}
+                      {JSON.stringify(latestPromptMsg.masked_prompt_json, null, 2)}
                     </pre>
                   )}
                 </div>
               )}
 
               <div className="trace-events-mini">
-                <div className="field-label">Recent Events ({detail.timeline_events.length})</div>
-                {detail.timeline_events.slice(-4).reverse().map((ev) => (
-                  <div key={ev.id} className="mini-event">
-                    <span className="mini-event-type">{labelEvent(ev.event_type)}</span>
-                    <span className="mini-event-time">{fmtTime(ev.created_at)}</span>
-                  </div>
-                ))}
+                <div className="field-label">
+                  All Events ({detail.timeline_events.length}) — click to inspect JSON
+                </div>
+                {[...detail.timeline_events].reverse().map((ev) => {
+                  const isOpen = expandedEvId === ev.id;
+                  return (
+                    <div key={ev.id} className="mini-event-wrap">
+                      <button
+                        type="button"
+                        className="mini-event mini-event-btn"
+                        onClick={() => setExpandedEvId(isOpen ? null : ev.id)}
+                      >
+                        <span className="mini-event-type">
+                          {isOpen ? '▾ ' : '▸ '}
+                          {labelEvent(ev.event_type)}
+                        </span>
+                        <span className="mini-event-time">{fmtTime(ev.created_at)}</span>
+                      </button>
+                      {isOpen && (
+                        <div className="mini-event-detail">
+                          <div>{ev.summary}</div>
+                          {ev.details_json && (
+                            <pre className="xray-box" style={{ maxHeight: 160 }}>
+                              {JSON.stringify(ev.details_json, null, 2)}
+                            </pre>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

@@ -61,6 +61,13 @@ def test_sunday_date_validation_dec_2026():
     iso3, err3 = resolve_reattempt_date(day_offset=5, base_date=thu)
     assert err3 == "OUT_OF_WINDOW"
 
+    # Flexible literal formats returned by LLMs or bare day-of-month replies ("28 Dec", "28 morning", "28")
+    fri = date(2026, 12, 25)
+    assert resolve_reattempt_date(explicit_date="28 Dec", base_date=fri) == ("2026-12-28", None)
+    assert resolve_reattempt_date(explicit_date="Dec 28", base_date=fri) == ("2026-12-28", None)
+    assert resolve_reattempt_date(explicit_date="28", base_date=fri) == ("2026-12-28", None)
+    assert resolve_reattempt_date(explicit_date="28th", base_date=fri) == ("2026-12-28", None)
+
 
 def test_pii_scrubbing_preserves_pincodes():
     raw = "Call me on +91 9876543210 or 98765 43210, mail a@b.com, UPI raj@okaxis, pin 560038"
@@ -177,6 +184,12 @@ def test_negated_discount_demand_and_fallback_explicit_dates():
     for phrase in ("vendam cancel pannunga", "vendaam, return it", "order venam"):
         d_tg = deterministic_fallback_parse(phrase, current_language="en", has_pending_proposal=False)
         assert d_tg.intent == "rto", f"Expected rto for {phrase}, got {d_tg.intent}"
+
+    # Bare day-of-month replies ("28 morning", "28") resolve cleanly against base_date
+    d_bare = deterministic_fallback_parse("28 morning", current_language="en", has_pending_proposal=False, base_date=date(2026, 12, 25))
+    assert d_bare.intent == "reattempt" and d_bare.slots.date == "2026-12-28" and d_bare.slots.slot == "morning"
+    d_bare2 = deterministic_fallback_parse("28", current_language="en", has_pending_proposal=False, base_date=date(2026, 12, 25))
+    assert d_bare2.intent == "reattempt" and d_bare2.slots.date == "2026-12-28"
 
 
 @pytest.mark.asyncio

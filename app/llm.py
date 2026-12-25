@@ -9,7 +9,7 @@ from typing import Any, Optional
 import httpx
 
 from app.config import get_settings
-from app.dates import format_valid_dates_hint
+from app.dates import format_valid_dates_hint, today_ist, valid_reattempt_dates
 from app.languages import detect_language
 from app.safety import (
     is_abuse,
@@ -43,7 +43,7 @@ Rules (NEVER break these):
 4. If the customer says STOP / unsubscribe / stop messaging, set intent="opt_out". (Note: angry insults like "stop wasting my time" are intent="abuse", NOT opt_out.)
 5. If the customer is abusive/insulting, set intent="abuse" and stay calm/polite.
 6. If the customer goes off-topic (cricket, news, phone recommendations, etc.), set intent="off_topic".
-7. For reattempt: extract day_offset (0=today/aaj/आज/இன்று, 1=tomorrow/kal/कल/நாளை, 2=day after tomorrow/parso/परसों/நாளை மறுநாள், 3=+3 days) and slot (morning/afternoon/evening). ONLY set slots.date if the customer literally writes a calendar date (e.g. "26 Dec"); for relative words like tomorrow/kal/parso, set slots.day_offset and leave slots.date null. Never confirm a Sunday.
+7. For reattempt: extract day_offset (0=today/aaj/आज/இன்று, 1=tomorrow/kal/कल/நாளை, 2=day after tomorrow/parso/परसों/நாளை மறுநாள், 3=+3 days) and slot (morning/afternoon/evening). ONLY set slots.date if the customer literally writes a calendar date or day-of-month (e.g. "28 Dec", "28 morning", "28"), and ALWAYS format slots.date as ISO YYYY-MM-DD (e.g. "2026-12-28") using context.today_ist. For relative words like tomorrow/kal/parso, set slots.day_offset and leave slots.date null. Never confirm a Sunday.
 8. For address_update: extract line1 (house/flat + street/area WITHOUT landmark/pincode wording), landmark (strip words like "near", "landmark", "ke paas", "के पास", "அருகில்"), and pincode (keep exact digits even if malformed like 5 digits so our validator rejects it!).
 9. For online/UPI payment requests: set intent="prepaid".
 10. For cancellation / refusal / "never ordered": set intent="rto".
@@ -160,8 +160,8 @@ _REJECT_PROPOSAL_RE = re.compile(
 )
 
 
-def _extract_explicit_date(text: str, base_date: Optional[date] = None) -> Optional[str]:
-    """Extract ISO YYYY-MM-DD from literal dates like '2026-12-27', '27 Dec', 'Dec 27', or weekday names."""
+def _extract_explicit_date(text: str, base_date: Optional[date] = None, *, allow_bare_day: bool = False) -> Optional[str]:
+    """Extract ISO YYYY-MM-DD from literal dates like '2026-12-27', '27 Dec', 'Dec 27', weekday names, or bare '28'."""
     iso_m = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", text)
     if iso_m:
         return iso_m.group(1)
@@ -203,6 +203,17 @@ def _extract_explicit_date(text: str, base_date: Optional[date] = None) -> Optio
         if matched:
             delta = (wd - start.weekday()) % 7
             return (start + timedelta(days=delta)).isoformat()
+
+    # Handle bare day-of-month like "28" or "28 morning" during reattempt scheduling
+    if allow_bare_day:
+        bare = re.search(r"^\s*(\d{1,2})(?:st|nd|rd|th)?(?:\s+(?:morning|afternoon|evening|subah|dopahar|shaam|sham))?\s*$", tl)
+        if bare:
+            day_num = int(bare.group(1))
+            if 1 <= day_num <= 31:
+                for offset in range(0, 32):
+                    cand = start + timedelta(days=offset)
+                    if cand.day == day_num:
+                        return cand.isoformat()
     return None
 
 
@@ -338,7 +349,11 @@ def deterministic_fallback_parse(
         )
 
     day_offset = _extract_day_offset(customer_text)
-    explicit_date = _extract_explicit_date(customer_text, base_date=base_date) if day_offset is None else None
+    explicit_date = (
+        _extract_explicit_date(customer_text, base_date=base_date, allow_bare_day=(pending_action != "address_update"))
+        if day_offset is None
+        else None
+    )
     slot = _extract_slot(customer_text)
     if day_offset is not None or explicit_date is not None or slot is not None:
         return LLMDecision(
@@ -392,13 +407,16 @@ class LLMService:
         detected_lang = detect_language(scrubbed_msg, fallback=current_language)
 
         # Safe PII-free context snapshot (NO phone, NO full name, NO stored TMS street address!)
+        eff_base = base_date or today_ist()
         safe_context = {
             "brand": brand,
             "reason_code": reason_code,
             "courier_remark": courier_remark or "",
             "attempt_no": attempt_no,
             "city": city,
-            "valid_reattempt_dates_ist": format_valid_dates_hint(base_date),
+            "today_ist": eff_base.isoformat(),
+            "valid_reattempt_dates_ist": format_valid_dates_hint(eff_base),
+            "valid_reattempt_iso_dates": [d.isoformat() for d in valid_reattempt_dates(eff_base)],
             "allowed_actions": allowed_actions,
             "allow_discounts_or_refunds": False,
             "expected_reply_language": detected_lang,
