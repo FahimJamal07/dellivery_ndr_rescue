@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Lock, Plus, Save } from 'lucide-react';
+import { Check, Lock, Plus } from 'lucide-react';
 import { api } from '../api';
 import { labelAction } from '../format';
 import type { BrandConfig } from '../types';
@@ -53,7 +53,7 @@ export function BrandSettings() {
         default_language: b.default_language,
         ops_contact: b.ops_contact,
       });
-      setNotice({ msg: `Saved live policy for ${b.brand}. Applies on the very next turn.` });
+      setNotice({ msg: `Saved policy for ${b.brand}. Applies on the next turn.` });
       await load();
     } catch (e) {
       setNotice({ msg: e instanceof Error ? e.message : 'Save failed', error: true });
@@ -87,29 +87,22 @@ export function BrandSettings() {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="reliability-bar">
-        <div className="brand-header-left">
-          <div>
-            <strong style={{ fontSize: 15 }}>Per-Brand Policies</strong>
-            <div className="tl-time">
-              Live rules enforced without restarting the server.
-            </div>
-          </div>
-          <span className="badge rose" style={{ padding: '4px 10px' }}>
-            <Lock size={11} /> Discounts &amp; refunds locked OFF globally
-          </span>
+    <div className="settings-wrap">
+      <div className="settings-head">
+        <div>
+          <h1 className="settings-title">Brand Policy</h1>
+          <p className="settings-sub">
+            Per-brand recovery rules enforced live on every conversation turn.
+          </p>
         </div>
 
         <div className="btn-row">
-          <label htmlFor="add-brand-select" className="field-label" style={{ margin: 0 }}>
-            Add brand:
-          </label>
+          <label htmlFor="add-brand-select" className="sr-only">Select brand to add</label>
           <select
             id="add-brand-select"
             name="add_brand_select"
             className="select"
-            style={{ width: 170 }}
+            style={{ width: 176 }}
             value={newBrand}
             onChange={(e) => setNewBrand(e.target.value)}
           >
@@ -118,9 +111,14 @@ export function BrandSettings() {
             ))}
           </select>
           <button className="btn btn-primary" onClick={addBrand}>
-            <Plus size={13} /> Add Policy
+            <Plus size={13} /> Add policy
           </button>
         </div>
+      </div>
+
+      <div className="policy-note">
+        <Lock size={13} />
+        <span>Discounts, refunds, and free delivery promises are locked off globally across all brands and languages.</span>
       </div>
 
       {notice && <div className={`toast ${notice.error ? 'error' : ''}`}>{notice.msg}</div>}
@@ -128,7 +126,7 @@ export function BrandSettings() {
       <div className="brand-grid">
         {brands.length === 0 ? (
           <div className="panel empty-state">
-            No custom brand policies yet. Choose a brand above and click <strong>Add Policy</strong>.
+            No custom brand policies configured. Select a brand above and click <strong>Add policy</strong>.
           </div>
         ) : (
           brands.map((b) => {
@@ -136,9 +134,13 @@ export function BrandSettings() {
             const isDirty = savedSnapshot[b.brand] !== serializeBrand(b);
             return (
               <div key={b.brand} className={`panel brand-card ${isDirty ? 'dirty' : ''}`}>
-                <div className="queue-top">
-                  <strong style={{ fontSize: 15 }}>{b.brand}</strong>
-                  {isDirty && <span className="badge amber">Unsaved changes</span>}
+                <div className="brand-card-head">
+                  <strong>{b.brand}</strong>
+                  {isDirty ? (
+                    <span className="status-chip"><span className="dot amber" />Unsaved</span>
+                  ) : (
+                    <span className="tl-time">Synced</span>
+                  )}
                 </div>
 
                 <div className="filter-row">
@@ -199,7 +201,7 @@ export function BrandSettings() {
                           className={`action-pill ${active ? 'on' : ''}`}
                           onClick={() => toggleAction(b.brand, a)}
                         >
-                          {active && <Check size={11} />}
+                          {active && <Check size={11} strokeWidth={2.2} />}
                           {labelAction(a)}
                         </button>
                       );
@@ -209,7 +211,7 @@ export function BrandSettings() {
 
                 <div>
                   <label htmlFor={`contact-${safeId}`} className="field-label">
-                    Support Contact (polite close)
+                    Support Contact
                   </label>
                   <input
                     id={`contact-${safeId}`}
@@ -224,15 +226,16 @@ export function BrandSettings() {
                   />
                 </div>
 
-                <button
-                  className={`btn ${isDirty ? 'btn-primary' : ''}`}
-                  disabled={!isDirty}
-                  onClick={() => save(b)}
-                  style={{ justifyContent: 'center' }}
-                >
-                  {isDirty ? <Save size={13} /> : <Check size={13} />}
-                  {isDirty ? 'Save Changes' : 'Saved'}
-                </button>
+                <div className="brand-card-foot">
+                  <button
+                    className={`btn ${isDirty ? 'btn-primary' : ''}`}
+                    disabled={!isDirty}
+                    onClick={() => save(b)}
+                    style={{ width: '100%', justifyContent: 'center' }}
+                  >
+                    {isDirty ? 'Save changes' : 'Saved'}
+                  </button>
+                </div>
               </div>
             );
           })

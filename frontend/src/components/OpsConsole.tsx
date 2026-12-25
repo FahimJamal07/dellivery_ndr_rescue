@@ -255,39 +255,39 @@ export function OpsConsole({
 
   return (
     <div className="ops-root">
-      {/* Row 1: Compact 4-KPI Summary */}
+      {/* Row 1: Unified hairline-divided KPI Strip */}
       {metrics && (
-        <div className="ops-kpi-row">
-          <div className="ops-kpi">
+        <div className="ops-kpi-strip">
+          <div className="ops-kpi-cell">
             <div className="ops-kpi-label">Contacted</div>
             <div className="ops-kpi-main">
-              <span className="ops-kpi-val">{metrics.contacted}</span>
-              <span className="ops-kpi-sub">{waitingCount} in progress · {metrics.ops_queue ?? 0} ops</span>
+              <span className="ops-kpi-val tabular">{metrics.contacted}</span>
+              <span className="ops-kpi-sub tabular">{waitingCount} active · {metrics.ops_queue ?? 0} ops</span>
             </div>
           </div>
-          <div className="ops-kpi">
+          <div className="ops-kpi-cell">
             <div className="ops-kpi-label">Rescued</div>
             <div className="ops-kpi-main">
-              <span className="ops-kpi-val emerald">{metrics.rescued_pct}%</span>
-              <span className="ops-kpi-sub">{metrics.rescued} saved · {metrics.rto_confirmed} RTO · {metrics.opted_out} opt-out</span>
+              <span className="ops-kpi-val emerald tabular">{metrics.rescued_pct}%</span>
+              <span className="ops-kpi-sub tabular">{metrics.rescued} saved · {metrics.rto_confirmed} RTO · {metrics.opted_out} opt-out</span>
             </div>
           </div>
-          <div className="ops-kpi">
-            <div className="ops-kpi-label">Est. RTO Freight Saved</div>
+          <div className="ops-kpi-cell">
+            <div className="ops-kpi-label">Est. Freight Saved</div>
             <div className="ops-kpi-main">
-              <span className="ops-kpi-val emerald">
+              <span className="ops-kpi-val tabular">
                 ₹{metrics.est_freight_saved_low_inr.toLocaleString('en-IN')}–{metrics.est_freight_saved_high_inr.toLocaleString('en-IN')}
               </span>
-              <span className="ops-kpi-sub">Median resolve: {metrics.median_ttr_minutes} min</span>
+              <span className="ops-kpi-sub tabular">Median {metrics.median_ttr_minutes}m</span>
             </div>
           </div>
-          <div className="ops-kpi">
+          <div className="ops-kpi-cell">
             <div className="ops-kpi-label">Cost / Rescued</div>
             <div className="ops-kpi-main">
-              <span className={`ops-kpi-val ${metrics.cost_per_rescued_inr <= 10 ? 'emerald' : 'rose'}`}>
+              <span className={`ops-kpi-val tabular ${metrics.cost_per_rescued_inr <= 10 ? 'emerald' : 'rose'}`}>
                 ₹{metrics.cost_per_rescued_inr.toFixed(3)}
               </span>
-              <span className="ops-kpi-sub">Target &lt; ₹10 · {metrics.guardrail_blocks} guardrail block(s)</span>
+              <span className="ops-kpi-sub tabular">&lt; ₹10 target · {metrics.guardrail_blocks} blocked</span>
             </div>
           </div>
         </div>
@@ -547,15 +547,18 @@ export function OpsConsole({
                 >
                   <div className="queue-top">
                     <span className="awb">{c.awb}</span>
-                    <span className={`badge ${stateBadgeClass(c.state)}`}>{labelState(c.state)}</span>
+                    <span className="status-chip">
+                      <span className={`dot ${stateBadgeClass(c.state)}`} />
+                      {labelState(c.state)}
+                    </span>
                   </div>
-                  <div className="queue-meta">
+                  <div className="queue-meta tabular">
                     <strong>{c.brand}</strong> · ₹{c.cod_amount} · {labelLanguage(c.language)} · #{c.attempt_no}
                   </div>
                   <div className="queue-meta">
                     <span>{labelReason(c.reason_code)}</span>
-                    {c.outcome_action && <span className="badge emerald">{labelAction(c.outcome_action)}</span>}
-                    {c.human_takeover && <span className="badge amber">Ops</span>}
+                    {c.outcome_action && <span className="tag-inline emerald">{labelAction(c.outcome_action)}</span>}
+                    {c.human_takeover && <span className="tag-inline amber">Ops</span>}
                   </div>
                 </button>
               ))
@@ -806,31 +809,34 @@ export function OpsConsole({
 
               <div className="tl-section">
                 <div className="field-label">Event History</div>
-                {detail.timeline_events.map((ev) => (
-                  <div key={ev.id} className="tl-event">
-                    <div className="tl-top">
-                      <span className="tl-ev-title">{labelEvent(ev.event_type)}</span>
-                      <span className="tl-time">{fmtTime(ev.created_at)}</span>
+                <div className="tl-rail">
+                  {detail.timeline_events.map((ev) => (
+                    <div key={ev.id} className="tl-event">
+                      <span className="tl-node" aria-hidden="true" />
+                      <div className="tl-top">
+                        <span className="tl-ev-title">{labelEvent(ev.event_type)}</span>
+                        <span className="tl-time tabular">{fmtTime(ev.created_at)}</span>
+                      </div>
+                      <div className="tl-summary">{ev.summary}</div>
+                      {ev.details_json && (
+                        <button
+                          className="xray-toggle"
+                          style={{ marginTop: 3 }}
+                          onClick={() =>
+                            setAudit({
+                              title: labelEvent(ev.event_type),
+                              subtitle: `${detail.awb} · ${fmtTime(ev.created_at)}`,
+                              json: ev.details_json!,
+                            })
+                          }
+                        >
+                          <Eye size={10} />
+                          JSON
+                        </button>
+                      )}
                     </div>
-                    <div className="tl-summary">{ev.summary}</div>
-                    {ev.details_json && (
-                      <button
-                        className="xray-toggle"
-                        style={{ marginTop: 4 }}
-                        onClick={() =>
-                          setAudit({
-                            title: labelEvent(ev.event_type),
-                            subtitle: `${detail.awb} · ${fmtTime(ev.created_at)}`,
-                            json: ev.details_json!,
-                          })
-                        }
-                      >
-                        <Eye size={10} />
-                        Inspect JSON
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             </div>
           )}

@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BadgeCheck,
   Check,
   CheckCheck,
   ChevronDown,
   ChevronUp,
   ExternalLink,
   KeyRound,
+  MessageSquare,
   RotateCcw,
   Send,
   ShieldAlert,
-  ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import { api } from '../api';
+import { BrandMark } from './BrandMark';
 import {
   fmtTime,
   labelAction,
@@ -298,35 +299,33 @@ export function Simulator({
     <div className="demo-layout">
       {/* Compact scenario starter bar */}
       <div className="demo-toolbar">
-        <div className="scenario-strip">
-          <span className="toolbar-label">Scenarios:</span>
+        <div className="scenario-segmented" role="group" aria-label="Launch scenario">
           {SCENARIOS.map((sc) => (
             <button
               key={sc.id}
-              className={`scenario-btn ${activeScenario === sc.id && convId ? 'active' : ''}`}
+              className={`seg-btn ${activeScenario === sc.id && convId ? 'active' : ''}`}
               disabled={busy}
               onClick={() => startNdr(sc.reasonCode, sc.language, sc.id)}
-              title={`Create fresh ${sc.title} NDR`}
+              title={`Create fresh ${sc.title} NDR (${sc.subtitle})`}
             >
-              <strong>{sc.title}</strong>
-              <span>{sc.subtitle}</span>
+              {sc.title}
             </button>
           ))}
         </div>
         <div className="btn-row">
           <button
-            className="btn"
+            className="btn btn-sm"
             onClick={() => setShowSetup((v) => !v)}
             aria-expanded={showSetup}
           >
-            <KeyRound size={13} />
+            <KeyRound size={12} />
             {defaultTmsConfigured || tmsKey.trim() ? 'Connection' : 'Set TMS Key'}
-            {showSetup ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            {showSetup ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
           </button>
           {convId && (
-            <button className="btn" onClick={resetChat} disabled={busy}>
-              <RotateCcw size={13} />
-              Clear Chat
+            <button className="btn btn-sm" onClick={resetChat} disabled={busy}>
+              <RotateCcw size={12} />
+              Clear
             </button>
           )}
         </div>
@@ -410,21 +409,22 @@ export function Simulator({
         <section className="wa-shell" aria-label="WhatsApp-style customer chat">
           <div className="wa-header">
             <div className="wa-profile">
-              <div className="wa-avatar" aria-hidden="true">D</div>
+              <BrandMark variant="channel" size={34} />
               <div>
                 <div className="wa-name">
                   Dellivery Assist
-                  <span className="wa-verified" title="Verified business channel">✓</span>
+                  <BadgeCheck size={14} className="wa-verified-icon" aria-label="Verified business" />
                 </div>
                 <div className="wa-status">
                   {detail
                     ? `${detail.brand} · ${detail.awb} · online`
-                    : 'WhatsApp-style customer channel · ready'}
+                    : 'Business channel · ready'}
                 </div>
               </div>
             </div>
             {detail && (
-              <span className={`badge ${stateBadgeClass(currentState)}`}>
+              <span className="wa-state-chip">
+                <span className={`dot ${stateBadgeClass(currentState)}`} />
                 {labelState(currentState)}
               </span>
             )}
@@ -476,11 +476,10 @@ export function Simulator({
 
             {visibleMessages.length === 0 ? (
               <div className="wa-empty">
-                <Sparkles size={20} />
-                <strong>Click any scenario above to launch a live chat</strong>
+                <MessageSquare size={18} strokeWidth={1.7} />
+                <strong>Select a scenario above to start</strong>
                 <span>
-                  A real NDR will be created in the TMS sandbox and the agent will message you here
-                  like WhatsApp.
+                  Creates a sandbox NDR and opens the live customer thread here.
                 </span>
               </div>
             ) : (
@@ -675,14 +674,15 @@ export function Simulator({
                       {latestWriteback ? (
                         <>
                           <div className="btn-row" style={{ marginTop: 2 }}>
-                            <span className="badge emerald">
-                              <ShieldCheck size={10} /> {labelAction(latestWriteback.action)} · {latestWriteback.status}
+                            <span className="status-chip">
+                              <span className="dot emerald" />
+                              {labelAction(latestWriteback.action)} · {latestWriteback.status}
                             </span>
                             <button
                               className="xray-toggle"
                               onClick={() => setShowWritePayload((v) => !v)}
                             >
-                              {showWritePayload ? 'Hide payload' : 'View payload'}
+                              {showWritePayload ? 'Hide payload' : 'Payload'}
                             </button>
                           </div>
                           <div className="trace-mono">

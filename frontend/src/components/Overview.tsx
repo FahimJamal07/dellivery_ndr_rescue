@@ -1,13 +1,12 @@
 import {
   ArrowRight,
-  CheckCircle2,
-  DatabaseZap,
-  Globe2,
-  LayoutDashboard,
-  MessageCircle,
-  Play,
+  Check,
+  Database,
+  Globe,
+  Inbox,
+  MessageSquare,
   ShieldCheck,
-  Sliders,
+  Webhook,
 } from 'lucide-react';
 import type { ConfigStatus } from '../types';
 
@@ -21,43 +20,43 @@ interface Props {
 const FLOW_STAGES = [
   {
     num: '01',
-    icon: DatabaseZap,
+    icon: Webhook,
     title: 'TMS NDR Feed',
-    desc: 'Paginated polling & webhooks ingest failed COD deliveries (30 RPM per tenant key).',
-    meta: 'Retry + backoff · encrypted key',
+    desc: 'Paginated polling & webhooks ingest failed COD deliveries (30 RPM/key).',
+    meta: 'Backoff · encrypted key',
   },
   {
     num: '02',
     icon: ShieldCheck,
     title: 'Safety & PII Gate',
-    desc: 'Masks phone, email & UPI before AI. Enforces STOP opt-out, abuse close & anti-promise rules.',
-    meta: '0 PII in prompts or logs',
+    desc: 'Masks phone, email & UPI before AI. Enforces STOP opt-out & anti-promise rules.',
+    meta: '0 PII in prompts/logs',
   },
   {
     num: '03',
-    icon: Globe2,
+    icon: Globe,
     title: 'Multilingual Agent',
-    desc: 'Detects English, Hinglish, Hindi & Tamil script. Single structured JSON LLM call per turn.',
-    meta: 'Gemini + zero-LLM fallback',
+    desc: 'Mirrors English, Hinglish, Hindi & Tamil script. One structured LLM call per turn.',
+    meta: 'Gemini + rules fallback',
   },
   {
     num: '04',
-    icon: CheckCircle2,
+    icon: Check,
     title: 'Confirm & Validate',
-    desc: 'Live pincode serviceability & IST Sunday checks. Always confirms back before writing.',
-    meta: 'Today–+3 days · no Sundays',
+    desc: 'Live pincode serviceability & IST Sunday checks before asking for confirmation.',
+    meta: 'Today–+3d · no Sundays',
   },
   {
     num: '05',
-    icon: Sliders,
-    title: 'Idempotent Write-Back',
-    desc: 'Synchronous TMS update with deterministic Idempotency-Key & read-before-retry ledger.',
-    meta: '0 double-bookings on drops',
+    icon: Database,
+    title: 'Idempotent Write',
+    desc: 'Synchronous TMS update with Idempotency-Key & read-before-retry ledger.',
+    meta: '0 double-bookings',
   },
 ];
 
 const SAFEGUARDS = [
-  'Read-before-retry reconciliation detects writes that succeeded before an HTTP drop',
+  'Read-before-retry reconciliation catches writes that landed before an HTTP drop',
   'Anti-promise guardrail blocks discounts, refunds & free delivery across all 4 scripts',
   'Strictly 1 follow-up reminder before handing non-responders to the Gurugram NDR desk',
   'Live per-brand policy controls tone, default language & allowed recovery actions',
@@ -66,90 +65,80 @@ const SAFEGUARDS = [
 export function Overview({ config, onTryDemo, onOpenOps, onOpenBrands }: Props) {
   return (
     <div className="overview-wrap">
-      <section className="hero-card">
+      <section className="hero-panel">
         <div className="hero-left">
-          <div className="hero-eyebrow">
-            <span className="live-dot" />
-            Dellivery · COD Non-Delivery Rescue System
-          </div>
+          <div className="hero-kicker">COD Non-Delivery Recovery</div>
           <h1 className="hero-title">
-            Save failed COD orders on WhatsApp before they turn into ₹150–₹200 RTOs.
+            Recover failed COD orders on WhatsApp before they turn into RTOs.
           </h1>
           <p className="hero-sub">
             Reaches customers in English, Hinglish, Hindi, or Tamil within minutes, verifies
-            pincodes &amp; valid IST slots, enforces strict safety rules, and writes outcomes
-            synchronously back to the TMS without ever double-booking a courier run.
+            pincodes and valid IST delivery windows, enforces brand guardrails, and writes
+            outcomes synchronously back to the TMS without double-booking a courier run.
           </p>
           <div className="hero-actions">
             <button className="btn btn-primary btn-lg" onClick={onTryDemo}>
-              <Play size={15} />
-              Try Live WhatsApp Demo
+              <MessageSquare size={14} strokeWidth={1.9} />
+              Open Live Demo
             </button>
             <button className="btn btn-lg" onClick={onOpenOps}>
-              <LayoutDashboard size={15} />
-              Open Ops Console
+              <Inbox size={14} strokeWidth={1.8} />
+              Ops Console
             </button>
             <button className="btn btn-ghost" onClick={onOpenBrands}>
-              Brand Policies
+              Brand Policy
               <ArrowRight size={13} />
             </button>
           </div>
         </div>
 
-        <div className="hero-metrics">
-          <div className="proof-card">
-            <div className="proof-val emerald">300 / 300</div>
+        <div className="proof-grid" aria-label="Verified evaluation metrics">
+          <div className="proof-cell">
             <div className="proof-label">Eval outcome accuracy</div>
+            <div className="proof-val tabular">300 / 300</div>
             <div className="proof-sub">100% fallback · 30/30 live Gemini</div>
           </div>
-          <div className="proof-card">
-            <div className="proof-val emerald">0</div>
+          <div className="proof-cell">
             <div className="proof-label">Double-bookings</div>
+            <div className="proof-val emerald tabular">0</div>
             <div className="proof-sub">51/51 dropped writes reconciled</div>
           </div>
-          <div className="proof-card">
-            <div className="proof-val">₹0.0145</div>
+          <div className="proof-cell">
             <div className="proof-label">Cost per rescued order</div>
-            <div className="proof-sub">Well under ₹10.00 target</div>
+            <div className="proof-val tabular">₹0.0145</div>
+            <div className="proof-sub">Target: under ₹10.00</div>
           </div>
-          <div className="proof-card">
-            <div className="proof-val">4 Scripts</div>
-            <div className="proof-label">EN · Hinglish · HI · TA</div>
-            <div className="proof-sub">11/11 bad pincodes rejected</div>
+          <div className="proof-cell">
+            <div className="proof-label">Bad pincode rejections</div>
+            <div className="proof-val tabular">11 / 11</div>
+            <div className="proof-sub">Live Gemini · EN / Hinglish / HI / TA</div>
           </div>
         </div>
       </section>
 
-      <section className="flow-section">
+      <section className="surface-block">
         <div className="section-head">
-          <h2>End-to-End Rescue Flow</h2>
-          <span className="section-meta">
-            {config?.gemini_configured
-              ? 'Active: Gemini REST + deterministic fallback'
-              : 'Active: Zero-LLM deterministic fallback'}
-            {' · '}TMS cap: {config?.tms_rpm_limit ?? 30} RPM/key
+          <h2>Rescue Pipeline</h2>
+          <span className="section-meta tabular">
+            {config?.gemini_configured ? 'Gemini REST + deterministic fallback' : 'Rules fallback active'}
+            {' · '}
+            {config?.tms_rpm_limit ?? 30} RPM/key cap
+            {config?.database_dialect ? ` · ${config.database_dialect}` : ''}
           </span>
         </div>
 
         <div className="flow-grid">
-          {FLOW_STAGES.map((stage, idx) => {
+          {FLOW_STAGES.map((stage) => {
             const Icon = stage.icon;
             return (
-              <div key={stage.num} className="flow-step">
+              <div key={stage.num} className="flow-cell">
                 <div className="flow-step-top">
-                  <span className="flow-icon">
-                    <Icon size={16} />
-                  </span>
-                  <span className="flow-num">{stage.num}</span>
+                  <span className="flow-num mono">{stage.num}</span>
+                  <Icon size={15} strokeWidth={1.7} className="muted-icon" />
                 </div>
                 <div className="flow-title">{stage.title}</div>
                 <p className="flow-desc">{stage.desc}</p>
                 <div className="flow-meta">{stage.meta}</div>
-                {idx < FLOW_STAGES.length - 1 && (
-                  <span className="flow-arrow" aria-hidden="true">
-                    <ArrowRight size={14} />
-                  </span>
-                )}
               </div>
             );
           })}
@@ -157,48 +146,48 @@ export function Overview({ config, onTryDemo, onOpenOps, onOpenBrands }: Props) 
       </section>
 
       <section className="overview-bottom">
-        <div className="safeguard-card">
-          <div className="section-head" style={{ marginBottom: 8 }}>
-            <h3>Production Safeguards Built In</h3>
+        <div className="surface-block">
+          <div className="section-head">
+            <h3>Operational Safeguards</h3>
           </div>
           <ul className="safeguard-list">
             {SAFEGUARDS.map((item) => (
               <li key={item}>
-                <CheckCircle2 size={14} className="emerald-icon" />
+                <Check size={14} strokeWidth={2} className="emerald-icon" />
                 <span>{item}</span>
               </li>
             ))}
           </ul>
         </div>
 
-        <div className="safeguard-card quick-guide">
-          <div className="section-head" style={{ marginBottom: 8 }}>
-            <h3>Quick 60-Second Tour</h3>
+        <div className="surface-block">
+          <div className="section-head">
+            <h3>Walkthrough Views</h3>
           </div>
-          <div className="guide-steps">
+          <div className="guide-list">
             <button className="guide-row" onClick={onTryDemo}>
-              <span className="guide-num">1</span>
-              <div>
+              <span className="guide-idx mono">01</span>
+              <div className="guide-text">
                 <strong>Live Demo</strong>
-                <span>Chat in the WhatsApp-style window and watch each safety, validation &amp; TMS step light up live.</span>
+                <span>Chat as the customer and inspect every safety check, prompt &amp; TMS write live.</span>
               </div>
-              <MessageCircle size={15} />
+              <ArrowRight size={14} className="guide-arrow" />
             </button>
             <button className="guide-row" onClick={onOpenOps}>
-              <span className="guide-num">2</span>
-              <div>
+              <span className="guide-idx mono">02</span>
+              <div className="guide-text">
                 <strong>Ops Console</strong>
-                <span>Filter shipments, take over any thread, inspect masked prompts &amp; idempotency keys in the Audit Drawer.</span>
+                <span>Triage exceptions, take over threads, inspect ledger keys &amp; export masked CSV.</span>
               </div>
-              <LayoutDashboard size={15} />
+              <ArrowRight size={14} className="guide-arrow" />
             </button>
             <button className="guide-row" onClick={onOpenBrands}>
-              <span className="guide-num">3</span>
-              <div>
+              <span className="guide-idx mono">03</span>
+              <div className="guide-text">
                 <strong>Brand Policy</strong>
-                <span>Disable prepaid or change tone per D2C brand — enforced live on the very next turn.</span>
+                <span>Adjust tone, default language &amp; allowed actions per D2C brand on the fly.</span>
               </div>
-              <Sliders size={15} />
+              <ArrowRight size={14} className="guide-arrow" />
             </button>
           </div>
         </div>

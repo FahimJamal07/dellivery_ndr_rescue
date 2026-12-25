@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
-  Home,
-  LayoutDashboard,
-  MessageCircle,
-  Sliders,
+  LayoutGrid,
+  MessageSquare,
+  Inbox,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { api } from './api';
+import { BrandMark } from './components/BrandMark';
 import { BrandSettings } from './components/BrandSettings';
 import { OpsConsole } from './components/OpsConsole';
 import { Overview } from './components/Overview';
@@ -38,10 +39,11 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <button className="brand-mark brand-btn" onClick={() => setTab('overview')}>
-          <span className="brand-dot">D</span>
-          <span>
-            Dellivery NDR Rescue
-            <span className="brand-sub">COD Recovery</span>
+          <BrandMark variant="app" size={24} />
+          <span className="brand-wordmark">
+            <strong>Dellivery</strong>
+            <span className="brand-slash">/</span>
+            <span className="brand-sub">NDR Rescue</span>
           </span>
         </button>
 
@@ -50,37 +52,37 @@ export default function App() {
             className={`nav-tab ${tab === 'overview' ? 'active' : ''}`}
             onClick={() => setTab('overview')}
           >
-            <Home size={14} />
+            <LayoutGrid size={14} strokeWidth={1.8} />
             Overview
           </button>
           <button
             className={`nav-tab ${tab === 'demo' ? 'active' : ''}`}
             onClick={() => setTab('demo')}
           >
-            <MessageCircle size={14} />
+            <MessageSquare size={14} strokeWidth={1.8} />
             Live Demo
           </button>
           <button
             className={`nav-tab ${tab === 'ops' ? 'active' : ''}`}
             onClick={() => setTab('ops')}
           >
-            <LayoutDashboard size={14} />
+            <Inbox size={14} strokeWidth={1.8} />
             Ops Console
           </button>
           <button
             className={`nav-tab ${tab === 'brands' ? 'active' : ''}`}
             onClick={() => setTab('brands')}
           >
-            <Sliders size={14} />
+            <SlidersHorizontal size={14} strokeWidth={1.8} />
             Brand Policy
           </button>
         </nav>
 
         <div className="status-pills">
           {config && (
-            <span className={`status-pill ${config.gemini_configured ? 'ok' : 'warn'}`}>
-              <span className={`status-dot ${config.gemini_configured ? 'ok' : 'warn'}`} />
-              {config.gemini_configured ? 'Live · Gemini' : 'Live · Rules Fallback'}
+            <span className={`sys-status ${config.gemini_configured ? 'ok' : 'warn'}`}>
+              <span className={`dot ${config.gemini_configured ? 'emerald' : 'amber'}`} />
+              {config.gemini_configured ? 'Gemini live' : 'Rules fallback'}
             </span>
           )}
         </div>
