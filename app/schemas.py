@@ -154,6 +154,23 @@ class ConversationSummaryOut(BaseModel):
     resolved_at: Optional[datetime] = None
 
 
+class WritebackEntryOut(BaseModel):
+    idempotency_key: str
+    action: str
+    payload_json: dict[str, Any]
+    status: str
+    http_status: Optional[int] = None
+    attempts: int
+    reconciled: bool
+    last_error: Optional[str] = None
+    updated_at: datetime
+
+
+class ConversationListOut(BaseModel):
+    items: list[ConversationSummaryOut]
+    count: int
+
+
 class ConversationDetailOut(ConversationSummaryOut):
     pending_proposal: Optional[dict[str, Any]] = None
     outcome_payload: Optional[dict[str, Any]] = None
@@ -162,3 +179,4 @@ class ConversationDetailOut(ConversationSummaryOut):
     total_tokens_out: int
     messages: list[MessageOut]
     timeline_events: list[TimelineEventOut]
+    writeback_ledger: list[WritebackEntryOut]

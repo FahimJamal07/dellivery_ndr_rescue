@@ -1,8 +1,10 @@
+import asyncio
 import csv
 import io
 import logging
+import re
 import statistics
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -30,6 +32,8 @@ from app.models import (
 from app.safety import scrub_pii_for_llm
 from app.schemas import (
     BrandConfigUpdate,
+    ConversationDetailOut,
+    ConversationListOut,
     EvalCreateConversationRequest,
     EvalCreateConversationResponse,
     EvalMessageItem,
@@ -54,36 +58,154 @@ _runtime_state: dict[str, Any] = {
     "sync_in_progress": False,
     "total_sync_runs": 0,
     "total_webhook_events": 0,
+    "active_in_flight": 0,
 }
+
+_URL_KEY_PARAM_RE = re.compile(r"([?&]key=)[^&\s]+", re.IGNORECASE)
 
 
 class PIIRedactingFilter(logging.Filter):
-    """Ensure logs never leak raw phone numbers, emails, or UPI IDs."""
+    """Ensure logs never leak raw phone numbers, emails, UPI IDs, or API key query params."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
-            msg = record.getMessage()
-            record.msg = scrub_pii_for_llm(msg)
+            msg = scrub_pii_for_llm(record.getMessage())
+            record.msg = _URL_KEY_PARAM_RE.sub(r"\1[REDACTED]", msg)
             record.args = ()
-        except Exception:
+        except (TypeError, ValueError):
             pass
         return True
+
+
+def _install_pii_log_filters() -> None:
+    pii_filter = PIIRedactingFilter()
+    for name in ("", "dellivery", "httpx", "httpcore", "uvicorn", "uvicorn.access", "uvicorn.error"):
+        lg = logging.getLogger(name)
+        if not any(isinstance(f, PIIRedactingFilter) for f in lg.filters):
+            lg.addFilter(pii_filter)
+        for handler in lg.handlers:
+            if not any(isinstance(f, PIIRedactingFilter) for f in handler.filters):
+                handler.addFilter(pii_filter)
 
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO),
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
-for _handler in logging.getLogger().handlers:
-    _handler.addFilter(PIIRedactingFilter())
+_install_pii_log_filters()
 logger = logging.getLogger("dellivery")
+
+
+async def _run_tms_sync(
+    session: AsyncSession,
+    orch: NDRRescueOrchestrator,
+    *,
+    api_key: str,
+    max_pages: int = 1,
+    per_page: int = 20,
+    create_conversations: bool = True,
+) -> dict[str, Any]:
+    """Fetch open NDRs and commit each created conversation independently (no all-or-nothing rollback)."""
+    tenant_hash = hash_tenant_key(api_key)
+    _runtime_state["sync_in_progress"] = True
+    try:
+        ndrs = await get_tms_client().list_ndrs(
+            api_key,
+            status="open",
+            max_pages=max_pages,
+            per_page=per_page,
+            priority=False,
+        )
+        created = 0
+        skipped = 0
+        errors: list[str] = []
+        for ndr in ndrs:
+            awb = ndr.get("awb")
+            if not awb:
+                continue
+            existing = (
+                await session.execute(
+                    select(Conversation.id).where(
+                        Conversation.tenant_key_hash == tenant_hash,
+                        Conversation.awb == awb,
+                    )
+                )
+            ).first()
+            if existing is not None:
+                skipped += 1
+                continue
+            if create_conversations:
+                try:
+                    await orch.start_conversation(
+                        session,
+                        awb=awb,
+                        tms_api_key=api_key,
+                        is_eval=False,
+                        ndr_snapshot=ndr,
+                    )
+                    await session.commit()
+                    created += 1
+                except TMSError as exc:
+                    await session.rollback()
+                    errors.append(f"{awb}: {exc}")
+                    logger.warning("TMS sync skipped %s after error: %s", awb, exc)
+
+        summary: dict[str, Any] = {
+            "fetched": len(ndrs),
+            "created": created,
+            "skipped_existing": skipped,
+        }
+        if errors:
+            summary["errors"] = errors[:10]
+        _runtime_state["last_sync_at"] = datetime.now(timezone.utc)
+        _runtime_state["last_sync_result"] = summary
+        _runtime_state["total_sync_runs"] += 1
+        return summary
+    finally:
+        _runtime_state["sync_in_progress"] = False
+
+
+async def _background_poller(interval_seconds: int) -> None:
+    """Optional periodic NDR poller enabled when AUTO_POLL_INTERVAL_SECONDS > 0."""
+    logger.info("Background TMS poller started (interval=%ss)", interval_seconds)
+    while True:
+        await asyncio.sleep(interval_seconds)
+        api_key = get_settings().default_tms_api_key.strip()
+        if not api_key or _runtime_state["sync_in_progress"]:
+            continue
+        try:
+            async with AsyncSessionLocal() as session:
+                await _run_tms_sync(
+                    session,
+                    get_orchestrator(),
+                    api_key=api_key,
+                    max_pages=1,
+                    per_page=10,
+                    create_conversations=True,
+                )
+        except Exception as exc:
+            logger.warning("Background TMS poll cycle failed: %s", exc)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    _install_pii_log_filters()
     await init_db()
-    logger.info("Database initialized (env=%s, eval_hooks=%s)", settings.app_env, settings.eval_hooks_enabled)
+    poll_interval = get_settings().auto_poll_interval_seconds
+    poller_task: Optional[asyncio.Task[None]] = None
+    if poll_interval > 0:
+        poller_task = asyncio.create_task(_background_poller(poll_interval))
+    logger.info(
+        "Database initialized (env=%s, eval_hooks=%s, auto_poll=%ss)",
+        settings.app_env,
+        settings.eval_hooks_enabled,
+        poll_interval,
+    )
     yield
+    if poller_task is not None:
+        poller_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await poller_task
     await get_tms_client().aclose()
     await get_llm_service().aclose()
 
@@ -231,7 +353,7 @@ async def config_status() -> dict[str, Any]:
             "total_sync_runs": _runtime_state["total_sync_runs"],
             "last_webhook_at": _runtime_state["last_webhook_at"].isoformat() if _runtime_state["last_webhook_at"] else None,
             "total_webhook_events": _runtime_state["total_webhook_events"],
-            "active_in_flight": 0,
+            "active_in_flight": _runtime_state["active_in_flight"],
         },
     }
 
@@ -251,6 +373,7 @@ async def eval_create_conversation(
     orch: NDRRescueOrchestrator = Depends(get_orchestrator),
 ) -> EvalCreateConversationResponse:
     _require_eval_hooks()
+    _runtime_state["active_in_flight"] += 1
     try:
         conv, replies = await orch.start_conversation(
             session,
@@ -262,6 +385,8 @@ async def eval_create_conversation(
     except TMSError as exc:
         await session.rollback()
         raise HTTPException(status_code=502, detail=f"TMS error while starting conversation: {exc}") from exc
+    finally:
+        _runtime_state["active_in_flight"] = max(0, _runtime_state["active_in_flight"] - 1)
 
     return EvalCreateConversationResponse(
         conversation_id=conv.id,
@@ -281,8 +406,12 @@ async def eval_send_message(
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    replies = await orch.handle_customer_message(session, conv=conv, text=body.text)
-    await session.commit()
+    _runtime_state["active_in_flight"] += 1
+    try:
+        replies = await orch.handle_customer_message(session, conv=conv, text=body.text)
+        await session.commit()
+    finally:
+        _runtime_state["active_in_flight"] = max(0, _runtime_state["active_in_flight"] - 1)
     return EvalSendMessageResponse(messages=[EvalMessageItem(text=t) for t in replies])
 
 
@@ -362,56 +491,17 @@ async def tms_sync(
     if not api_key:
         raise HTTPException(status_code=400, detail="Provide tms_api_key or set DEFAULT_TMS_API_KEY")
 
-    tenant_hash = hash_tenant_key(api_key)
-    _runtime_state["sync_in_progress"] = True
     try:
-        ndrs = await get_tms_client().list_ndrs(
-            api_key,
-            status="open",
+        return await _run_tms_sync(
+            session,
+            orch,
+            api_key=api_key,
             max_pages=body.max_pages,
             per_page=body.per_page,
-            priority=False,
+            create_conversations=body.create_conversations,
         )
     except TMSError as exc:
-        _runtime_state["sync_in_progress"] = False
         raise HTTPException(status_code=502, detail=f"TMS sync failed: {exc}") from exc
-
-    created = 0
-    skipped = 0
-    try:
-        for ndr in ndrs:
-            awb = ndr.get("awb")
-            if not awb:
-                continue
-            existing = (
-                await session.execute(
-                    select(Conversation.id).where(
-                        Conversation.tenant_key_hash == tenant_hash,
-                        Conversation.awb == awb,
-                    )
-                )
-            ).first()
-            if existing is not None:
-                skipped += 1
-                continue
-            if body.create_conversations:
-                await orch.start_conversation(
-                    session,
-                    awb=awb,
-                    tms_api_key=api_key,
-                    is_eval=False,
-                    ndr_snapshot=ndr,
-                )
-                created += 1
-
-        await session.commit()
-        summary = {"fetched": len(ndrs), "created": created, "skipped_existing": skipped}
-        _runtime_state["last_sync_at"] = datetime.now(timezone.utc)
-        _runtime_state["last_sync_result"] = summary
-        _runtime_state["total_sync_runs"] += 1
-        return summary
-    finally:
-        _runtime_state["sync_in_progress"] = False
 
 
 @app.post("/webhooks/tms")
@@ -454,7 +544,7 @@ async def tms_webhook(
 # --- Ops Console Endpoints (M5) ---
 
 
-@app.get("/api/conversations")
+@app.get("/api/conversations", response_model=ConversationListOut)
 async def list_conversations(
     state: Optional[str] = None,
     brand: Optional[str] = None,
@@ -494,7 +584,7 @@ async def list_conversations(
     return {"items": [_serialize_summary(c) for c in rows], "count": len(rows)}
 
 
-@app.get("/api/conversations/{conversation_id}")
+@app.get("/api/conversations/{conversation_id}", response_model=ConversationDetailOut)
 async def get_conversation(
     conversation_id: str,
     session: AsyncSession = Depends(get_session),
@@ -691,10 +781,12 @@ async def ops_metrics(session: AsyncSession = Depends(get_session)) -> dict[str,
 
     by_reason: dict[str, int] = {}
     by_language: dict[str, int] = {}
+    by_state: dict[str, int] = {}
     by_brand: dict[str, dict[str, int]] = {}
     for c in convs:
         by_reason[c.reason_code] = by_reason.get(c.reason_code, 0) + 1
         by_language[c.language] = by_language.get(c.language, 0) + 1
+        by_state[c.state] = by_state.get(c.state, 0) + 1
         b = by_brand.setdefault(c.brand, {"total": 0, "rescued": 0, "rto": 0})
         b["total"] += 1
         if c.outcome_action in rescued_actions:
@@ -723,6 +815,7 @@ async def ops_metrics(session: AsyncSession = Depends(get_session)) -> dict[str,
         "guardrail_blocks": len(guardrail_blocks),
         "by_reason": by_reason,
         "by_language": by_language,
+        "by_state": by_state,
         "by_brand": by_brand,
         "tms_reliability": get_tms_client().metrics.snapshot(),
         "background_status": {
