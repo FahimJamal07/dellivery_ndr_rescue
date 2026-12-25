@@ -4,7 +4,7 @@ import random
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from typing import Any, Optional
 
 import httpx
@@ -140,6 +140,19 @@ _ACTION_ENDPOINTS = {
 }
 
 
+def _parse_tms_error(resp: httpx.Response) -> tuple[Optional[str], str]:
+    code = None
+    msg = resp.text[:240]
+    try:
+        err_json = resp.json()
+        if isinstance(err_json, dict) and isinstance(err_json.get("error"), dict):
+            code = err_json["error"].get("code")
+            msg = err_json["error"].get("message") or msg
+    except ValueError:
+        pass
+    return code, msg
+
+
 class TMSClient:
     """Resilient, multi-tenant, rate-limited client for the Dellivery TMS API."""
 
@@ -262,20 +275,12 @@ class TMSClient:
                 )
 
             if resp.status_code >= 400:
-                code = None
-                msg = resp.text[:240]
-                try:
-                    err_json = resp.json()
-                    if isinstance(err_json, dict) and isinstance(err_json.get("error"), dict):
-                        code = err_json["error"].get("code")
-                        msg = err_json["error"].get("message") or msg
-                except Exception:
-                    pass
+                code, msg = _parse_tms_error(resp)
                 raise TMSValidationError(msg, status_code=resp.status_code, code=code)
 
             try:
                 data = resp.json() if resp.content else {}
-            except Exception as exc:
+            except ValueError as exc:
                 self.metrics.dropped_responses += 1
                 last_err = exc
                 trace.append(f"attempt {attempt}: invalid JSON body")
@@ -422,16 +427,6 @@ class TMSClient:
         )
         return data
 
-    async def register_webhook(self, api_key: str, url: str) -> dict[str, Any]:
-        _, data, _, _ = await self._request_with_retry(
-            "POST",
-            "/v1/webhooks",
-            api_key,
-            json_body={"url": url},
-            priority=True,
-        )
-        return data
-
     # --- Idempotent Write-Back with Read-Before-Retry Reconciliation ---
 
     async def execute_writeback(
@@ -507,6 +502,7 @@ class TMSClient:
                         await session.flush()
                         self.metrics.reconciliations += 1
                         self.metrics.double_bookings_prevented += 1
+                        logger.info("TMS writeback reconciled for %s (%s) after prior dropped response", awb, action)
                         trace.append(
                             f"before attempt {attempt}: GET /v1/shipments/{awb} matched target state -> RECONCILED (no retry POST)"
                         )
@@ -561,15 +557,7 @@ class TMSClient:
                 break
 
             if resp.status_code >= 400:
-                code = None
-                msg = resp.text[:240]
-                try:
-                    err_json = resp.json()
-                    if isinstance(err_json, dict) and isinstance(err_json.get("error"), dict):
-                        code = err_json["error"].get("code")
-                        msg = err_json["error"].get("message") or msg
-                except Exception:
-                    pass
+                code, msg = _parse_tms_error(resp)
                 ledger.status = "FAILED"
                 ledger.http_status = resp.status_code
                 ledger.last_error = f"{code}: {msg}" if code else msg
@@ -578,7 +566,7 @@ class TMSClient:
 
             try:
                 data = resp.json() if resp.content else {}
-            except Exception:
+            except ValueError:
                 self.metrics.dropped_responses += 1
                 last_err = "Invalid JSON response body"
                 trace.append(f"attempt {attempt}: {last_err}")
@@ -617,6 +605,7 @@ class TMSClient:
                 await session.flush()
                 self.metrics.reconciliations += 1
                 self.metrics.double_bookings_prevented += 1
+                logger.info("TMS writeback final-reconciled for %s (%s)", awb, action)
                 trace.append("final GET reconciliation matched target state -> RECONCILED")
                 return WritebackResult(
                     action=action,
