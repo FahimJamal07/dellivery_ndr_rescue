@@ -88,7 +88,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className={`page-wrap ${tab === 'ops' ? 'page-ops' : ''}`}>
+      <main className={`page-wrap ${tab === 'ops' ? 'page-ops' : tab === 'demo' ? 'page-demo' : ''}`}>
         <div style={{ display: tab === 'overview' ? 'contents' : 'none' }}>
           <Overview
             config={config}

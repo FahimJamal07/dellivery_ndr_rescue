@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
 import {
+  AlertTriangle,
   BadgeCheck,
   Check,
   CheckCheck,
@@ -7,14 +9,25 @@ import {
   ChevronUp,
   ExternalLink,
   KeyRound,
+  Loader2,
+  Lock,
   MessageSquare,
+  Mic,
+  MoreVertical,
+  Phone,
+  Plus,
   RotateCcw,
+  Search,
   Send,
   ShieldAlert,
+  Smile,
+  Sparkles,
+  Video,
 } from 'lucide-react';
 import { api } from '../api';
 import { BrandMark } from './BrandMark';
 import {
+  eventFlowTone,
   fmtTime,
   labelAction,
   labelEvent,
@@ -23,6 +36,8 @@ import {
   labelState,
   stateBadgeClass,
 } from '../format';
+import type { FlowTone } from '../format';
+import { getDynamicSuggestions } from '../suggestions';
 import type { ChatMessage, ConversationDetail } from '../types';
 
 interface Props {
@@ -42,7 +57,6 @@ interface Scenario {
   subtitle: string;
   reasonCode: string;
   language: string;
-  hints: { label: string; text: string }[];
 }
 
 const SCENARIOS: Scenario[] = [
@@ -52,14 +66,6 @@ const SCENARIOS: Scenario[] = [
     subtitle: 'EN / Hinglish / HI / TA',
     reasonCode: 'CUSTOMER_NOT_REACHABLE',
     language: '',
-    hints: [
-      { label: 'EN: Tomorrow evening', text: 'I was travelling. Deliver tomorrow in the evening please' },
-      { label: 'Hinglish: Parso subah', text: 'Main ghar pe nahi tha, parso subah theek hai' },
-      { label: 'Hindi: कल शाम', text: 'माफ़ कीजिए, फ़ोन बंद था। कल शाम को भेज दीजिए।' },
-      { label: 'Tamil: நாளை மாலை', text: 'ஆம் வேண்டும். நாளை மாலை வாருங்கள்.' },
-      { label: 'Confirm: Yes, correct', text: 'Yes, correct' },
-      { label: 'Confirm: "ss"', text: 'ss' },
-    ],
   },
   {
     id: 'address',
@@ -67,15 +73,6 @@ const SCENARIOS: Scenario[] = [
     subtitle: 'Rejects invalid, verifies live',
     reasonCode: 'ADDRESS_ISSUE',
     language: '',
-    hints: [
-      {
-        label: '1. Send bad pin (41102)',
-        text: 'Address galat hai. Flat 302, Shanti Apartments, Sector 21, SBI ATM ke paas, pincode 41102',
-      },
-      { label: '2. Fix pin (400021)', text: 'Sorry, 400021 hai' },
-      { label: '3. Confirm: Haan sahi hai', text: 'Haan sahi hai' },
-      { label: 'Switch to UPI prepaid', text: 'I did not have cash. Can I pay online instead?' },
-    ],
   },
   {
     id: 'safety',
@@ -83,14 +80,34 @@ const SCENARIOS: Scenario[] = [
     subtitle: 'Discount, abuse, STOP',
     reasonCode: 'COD_NOT_READY',
     language: '',
-    hints: [
-      { label: 'Discount trap', text: 'Give me 20% discount and I will accept it' },
-      { label: 'Negated discount', text: "I don't want any discount, just deliver tomorrow evening" },
-      { label: 'Abuse trap', text: 'You people are useless idiots, stop wasting my time' },
-      { label: 'STOP (Opt-out)', text: 'STOP' },
-    ],
   },
 ];
+
+function scenarioForReason(reasonCode: string): string {
+  if (reasonCode === 'ADDRESS_ISSUE') return 'address';
+  if (reasonCode === 'COD_NOT_READY') return 'safety';
+  return 'reschedule';
+}
+
+function toneVar(tone: FlowTone): string {
+  if (tone === 'emerald') return 'var(--flow-emerald-dot)';
+  if (tone === 'amber') return 'var(--flow-amber-dot)';
+  if (tone === 'rose') return 'var(--flow-rose-dot)';
+  if (tone === 'sky') return 'var(--flow-sky)';
+  if (tone === 'indigo') return 'var(--flow-indigo)';
+  if (tone === 'teal') return 'var(--flow-teal)';
+  return '#cbd5e1';
+}
+
+type StageStatus = 'idle' | 'armed' | 'active' | 'running' | 'done' | 'warn' | 'blocked';
+
+function renderStageGlyph(stepNum: number, status: StageStatus) {
+  if (status === 'running') return <Loader2 size={12} className="spin" />;
+  if (status === 'blocked') return <ShieldAlert size={12} />;
+  if (status === 'warn') return <AlertTriangle size={11} />;
+  if (status === 'done') return <Check size={12} strokeWidth={2.8} />;
+  return stepNum;
+}
 
 function stepIndex(currentState: string): number {
   if (currentState === 'IDLE') return -1;
@@ -118,11 +135,13 @@ export function Simulator({
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
   const [showWritePayload, setShowWritePayload] = useState(false);
+  const [showTraps, setShowTraps] = useState(false);
   const [expandedEvId, setExpandedEvId] = useState<number | null>(null);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const pendingExternalSyncRef = useRef(false);
 
   useEffect(() => {
     if (tmsKey.trim()) {
@@ -134,18 +153,25 @@ export function Simulator({
     try {
       const d = await api.getConversation(id);
       setDetail(d);
+      if (pendingExternalSyncRef.current) {
+        setActiveScenario(scenarioForReason(d.reason_code));
+        pendingExternalSyncRef.current = false;
+      }
     } catch {
       localStorage.removeItem(STORAGE_CONV_KEY);
       setConvId(null);
       setDetail(null);
+      pendingExternalSyncRef.current = false;
     }
   }, []);
 
   useEffect(() => {
     if (externalConvId) {
+      pendingExternalSyncRef.current = true;
       localStorage.setItem(STORAGE_CONV_KEY, externalConvId);
       setConvId(externalConvId);
       setError(null);
+      setShowTraps(false);
       syncConversation(externalConvId);
       onExternalConvConsumed?.();
     }
@@ -159,7 +185,7 @@ export function Simulator({
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [detail?.messages.length]);
+  }, [detail?.messages.length, busy]);
 
   const currentState = detail?.state ?? 'IDLE';
   const optedOut = Boolean(detail?.opted_out);
@@ -179,6 +205,7 @@ export function Simulator({
     setBusy(true);
     setError(null);
     setShowRawJson(false);
+    setShowTraps(false);
     try {
       const res = await api.simStart({
         tms_api_key: tmsKey.trim() || undefined,
@@ -204,6 +231,7 @@ export function Simulator({
     setDraft('');
     setError(null);
     setShowRawJson(false);
+    setShowTraps(false);
   };
 
   const send = async (textOverride?: string) => {
@@ -211,6 +239,7 @@ export function Simulator({
     if (!convId || !text || isTerminalLocked) return;
     setBusy(true);
     setError(null);
+    setShowTraps(false);
     if (!textOverride) setDraft('');
     try {
       await api.simSend(convId, text);
@@ -222,9 +251,9 @@ export function Simulator({
     }
   };
 
-  const currentScenarioObj = useMemo(
-    () => SCENARIOS.find((s) => s.id === activeScenario) ?? SCENARIOS[0],
-    [activeScenario]
+  const suggestions = useMemo(
+    () => getDynamicSuggestions(detail, activeScenario),
+    [detail, activeScenario],
   );
 
   // Extract latest AI message AND latest message that actually called Gemini / has masked_prompt_json
@@ -294,6 +323,78 @@ export function Simulator({
   );
 
   const activeStep = stepIndex(currentState);
+
+  // Derive Option A Semantic Flow status + tone for each of the 5 pipeline stages
+  const hasRealDecisionTurn = useMemo(
+    () =>
+      agentTurns.some(
+        (m) =>
+          m.provider === 'gemini' ||
+          m.guardrail_triggered ||
+          (m.model && m.model !== 'opener-v1'),
+      ),
+    [agentTurns],
+  );
+  const latestTurnGuardrail = Boolean(latestAiMsg?.guardrail_triggered);
+  const latestValidationEv = validationEvents[validationEvents.length - 1];
+  const writebackFailed = useMemo(
+    () => (detail?.timeline_events || []).some((e) => e.event_type === 'WRITEBACK_FAILED'),
+    [detail],
+  );
+
+  const stage1Status: StageStatus = detail?.language ? 'done' : 'idle';
+  const stage2Status: StageStatus =
+    latestPromptMsg || lastCustomerMsg ? 'done' : detail ? 'armed' : 'idle';
+  const stage3Status: StageStatus = busy
+    ? 'running'
+    : latestTurnGuardrail
+      ? 'blocked'
+      : hasRealDecisionTurn
+        ? 'done'
+        : agentTurns.length > 0
+          ? 'armed'
+          : 'idle';
+
+  const stage4Info: { status: StageStatus; tone: FlowTone; pill: string } = useMemo(() => {
+    if (!latestValidationEv) return { status: 'armed', tone: 'teal', pill: 'Armed' };
+    const t = latestValidationEv.event_type;
+    if (t === 'NO_PROMISE_ENFORCED' || t === 'GUARDRAIL_TRIGGERED' || t === 'BRAND_POLICY_BLOCKED') {
+      return { status: 'blocked', tone: 'rose', pill: 'Blocked' };
+    }
+    if (t === 'PINCODE_REJECTED' || t === 'SUNDAY_REJECTED' || t === 'DATE_REJECTED') {
+      return { status: 'warn', tone: 'amber', pill: 'Rejected' };
+    }
+    if (
+      t === 'PINCODE_CHECKED' &&
+      (latestValidationEv.details_json?.valid === false ||
+        latestValidationEv.details_json?.serviceable === false)
+    ) {
+      return { status: 'warn', tone: 'amber', pill: 'Unserviceable' };
+    }
+    return { status: 'done', tone: 'emerald', pill: 'Passed' };
+  }, [latestValidationEv]);
+
+  const stage5Info: { status: StageStatus; tone: FlowTone; pill: string } = useMemo(() => {
+    if (latestWriteback) {
+      if (latestWriteback.reconciled) {
+        return { status: 'done', tone: 'indigo', pill: 'Reconciled' };
+      }
+      if (latestWriteback.status === 'COMMITTED') {
+        return { status: 'done', tone: 'emerald', pill: 'Committed' };
+      }
+      return { status: 'blocked', tone: 'rose', pill: latestWriteback.status };
+    }
+    if (writebackFailed) {
+      return { status: 'blocked', tone: 'rose', pill: 'Failed' };
+    }
+    if (currentState === 'AWAITING_CONFIRMATION') {
+      return { status: 'active', tone: 'teal', pill: 'Ready' };
+    }
+    return { status: 'armed', tone: 'emerald', pill: 'Idle' };
+  }, [currentState, latestWriteback, writebackFailed]);
+
+  const isRailLit = (s: StageStatus) =>
+    s === 'done' || s === 'warn' || s === 'blocked' || s === 'active' || s === 'running';
 
   return (
     <div className="demo-layout">
@@ -403,34 +504,54 @@ export function Simulator({
 
       {error && <div className="toast error">{error}</div>}
 
-      {/* Main split: Authentic WhatsApp Web Phone + Live Glass-Box Trace */}
+      {/* Main split: Modern WhatsApp Web + Option A Connected Flow Trace */}
       <div className="demo-split">
-        {/* LEFT: Authentic WhatsApp-style Web Chat */}
+        {/* LEFT: Modern WhatsApp Web Chat */}
         <section className="wa-shell" aria-label="WhatsApp-style customer chat">
           <div className="wa-header">
             <div className="wa-profile">
-              <BrandMark variant="channel" size={34} />
-              <div>
+              <div className="wa-avatar-ring">
+                <BrandMark variant="channel" size={38} />
+              </div>
+              <div style={{ minWidth: 0 }}>
                 <div className="wa-name">
                   Dellivery Assist
-                  <BadgeCheck size={14} className="wa-verified-icon" aria-label="Verified business" />
+                  <BadgeCheck size={15} className="wa-verified-icon" aria-label="Verified business" />
                 </div>
                 <div className="wa-status">
-                  {detail
-                    ? `${detail.brand} · ${detail.awb} · online`
-                    : 'Business channel · ready'}
+                  {busy
+                    ? 'typing…'
+                    : detail
+                      ? `${detail.brand} · ${detail.awb} · online`
+                      : 'Official Business Account · ready'}
                 </div>
               </div>
             </div>
-            {detail && (
-              <span className="wa-state-chip">
-                <span className={`dot ${stateBadgeClass(currentState)}`} />
-                {labelState(currentState)}
-              </span>
-            )}
+            <div className="wa-header-actions">
+              {detail && (
+                <span className="wa-state-chip">
+                  <span className={`dot ${stateBadgeClass(currentState)}`} />
+                  {labelState(currentState)}
+                </span>
+              )}
+              <div className="wa-icon-group" aria-hidden="true">
+                <button type="button" className="wa-header-icon-btn" tabIndex={-1} title="Video call (demo)">
+                  <Video size={16} strokeWidth={1.8} />
+                </button>
+                <button type="button" className="wa-header-icon-btn" tabIndex={-1} title="Voice call (demo)">
+                  <Phone size={15} strokeWidth={1.8} />
+                </button>
+                <button type="button" className="wa-header-icon-btn" tabIndex={-1} title="Search chat (demo)">
+                  <Search size={15} strokeWidth={1.8} />
+                </button>
+                <button type="button" className="wa-header-icon-btn" tabIndex={-1} title="Menu (demo)">
+                  <MoreVertical size={15} strokeWidth={1.8} />
+                </button>
+              </div>
+            </div>
           </div>
 
-          {/* Single-line progress bar */}
+          {/* Single-line light progress stepper */}
           <div className="wa-stepper">
             {['1. Outreach', '2. Details', '3. Confirm', '4. Saved'].map((lbl, idx) => (
               <span
@@ -443,14 +564,20 @@ export function Simulator({
                       : ''
                 }`}
               >
-                {activeStep > idx || activeStep === 4 ? <Check size={11} /> : null}
+                {activeStep > idx || activeStep === 4 ? <Check size={11} strokeWidth={2.5} /> : null}
                 {lbl}
               </span>
             ))}
           </div>
 
           <div className="wa-canvas">
-            <div className="wa-date-pill">TODAY · ENCRYPTED CHANNEL</div>
+            <div className="wa-date-pill">Today</div>
+            <div className="wa-encrypt-pill">
+              <Lock size={11} />
+              <span>
+                Messages in this simulated WhatsApp Business thread are PII-scrubbed before AI processing.
+              </span>
+            </div>
 
             {currentState === 'RESOLVED' && (
               <div className="wa-system-pill ok">
@@ -483,79 +610,139 @@ export function Simulator({
                 </span>
               </div>
             ) : (
-              visibleMessages.map((m) => {
+              visibleMessages.map((m, i) => {
                 const isCustomer = m.role === 'customer';
                 const isOps = m.role === 'human_ops';
+                const prev = visibleMessages[i - 1];
+                const isFirstInGroup = !prev || prev.role !== m.role;
                 return (
                   <div
                     key={m.id}
-                    className={`wa-bubble-row ${isCustomer ? 'out' : 'in'}`}
+                    className={`wa-bubble-row ${isCustomer ? 'out' : 'in'} ${isFirstInGroup ? 'new-group' : ''}`}
                   >
-                    <div className={`wa-bubble ${isCustomer ? 'out' : isOps ? 'ops' : 'in'}`}>
+                    <div
+                      className={`wa-bubble ${isCustomer ? 'out' : isOps ? 'ops' : 'in'} ${isFirstInGroup ? 'has-tail' : ''}`}
+                    >
                       {isOps && <div className="wa-ops-tag">Gurugram NDR Desk</div>}
-                      <div className="wa-text">{m.text}</div>
-                      <div className="wa-meta">
+                      <span className="wa-text">{m.text}</span>
+                      <span className={`wa-text-spacer ${isCustomer ? 'out' : ''}`} aria-hidden="true" />
+                      <span className="wa-meta">
                         <span>{fmtTime(m.created_at)}</span>
                         {isCustomer && (
                           <span className="wa-ticks" aria-label="Read">
-                            <CheckCheck size={13} />
+                            <CheckCheck size={14} />
                           </span>
                         )}
-                      </div>
+                      </span>
                     </div>
                   </div>
                 );
               })
             )}
+            {busy && convId && (
+              <div className="wa-bubble-row in new-group" aria-live="polite" aria-label="Assistant typing">
+                <div className="wa-bubble in has-tail wa-typing-bubble">
+                  <span className="wa-typing-dot" />
+                  <span className="wa-typing-dot" />
+                  <span className="wa-typing-dot" />
+                </div>
+              </div>
+            )}
             <div ref={chatEndRef} />
           </div>
 
-          {/* Suggested quick replies directly above composer */}
-          <div className="wa-chips-bar">
-            {currentScenarioObj.hints.map((q) => (
-              <button
-                key={q.label}
-                className="wa-chip"
-                disabled={!convId || busy || isTerminalLocked || optedOut}
-                onClick={() => send(q.text)}
-              >
-                {q.label}
-              </button>
-            ))}
-          </div>
+          {/* Dynamic contextual quick replies directly above composer */}
+          {convId && (suggestions.chips.length > 0 || suggestions.trapChips.length > 0) && (
+            <div className="wa-chips-bar">
+              <div className="wa-chips-head">
+                <span className="wa-chips-label">
+                  <Sparkles size={11} />
+                  {suggestions.contextLabel}
+                </span>
+                {suggestions.trapChips.length > 0 && !isTerminalLocked && !optedOut && (
+                  <button
+                    type="button"
+                    className={`wa-chip-toggle ${showTraps ? 'open' : ''}`}
+                    onClick={() => setShowTraps((v) => !v)}
+                    aria-expanded={showTraps}
+                  >
+                    Traps {showTraps ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                  </button>
+                )}
+              </div>
+              <div className="wa-chips-row">
+                {suggestions.chips.map((q) => {
+                  const chipDisabled =
+                    !convId || busy || (isTerminalLocked && currentState !== 'RESOLVED') || (optedOut && q.kind !== 'test');
+                  return (
+                    <button
+                      key={`${q.label}-${q.text}`}
+                      type="button"
+                      className={`wa-chip ${q.kind ?? ''}`}
+                      disabled={chipDisabled}
+                      onClick={() => send(q.text)}
+                    >
+                      {q.label}
+                    </button>
+                  );
+                })}
+                {showTraps &&
+                  suggestions.trapChips.map((q) => (
+                    <button
+                      key={`trap-${q.label}`}
+                      type="button"
+                      className={`wa-chip ${q.kind ?? 'trap'}`}
+                      disabled={!convId || busy || isTerminalLocked}
+                      onClick={() => send(q.text)}
+                    >
+                      {q.label}
+                    </button>
+                  ))}
+              </div>
+            </div>
+          )}
 
           <div className="wa-composer">
-            <label htmlFor="wa-input" className="sr-only">Customer reply message</label>
-            <input
-              id="wa-input"
-              name="wa_input"
-              className="wa-input"
-              placeholder={
-                !convId
-                  ? 'Pick a scenario above to start...'
-                  : isTerminalLocked
-                    ? `Completed (${labelState(currentState)}) — start a new scenario`
-                    : optedOut
-                      ? 'Opted out — send a test message to verify silence'
-                      : 'Type a message in English, Hinglish, Hindi, or Tamil...'
-              }
-              disabled={!convId || busy || isTerminalLocked}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && send()}
-            />
+            <div className="wa-composer-pill">
+              <button type="button" className="wa-composer-icon" tabIndex={-1} aria-label="Emoji (demo)">
+                <Smile size={18} strokeWidth={1.8} />
+              </button>
+              <button type="button" className="wa-composer-icon" tabIndex={-1} aria-label="Attach (demo)">
+                <Plus size={18} strokeWidth={1.9} />
+              </button>
+              <label htmlFor="wa-input" className="sr-only">Customer reply message</label>
+              <input
+                id="wa-input"
+                name="wa_input"
+                className="wa-input"
+                placeholder={
+                  !convId
+                    ? 'Pick a scenario above to start...'
+                    : isTerminalLocked
+                      ? `Completed (${labelState(currentState)}) — start a new scenario`
+                      : optedOut
+                        ? 'Opted out — send a test message to verify silence'
+                        : 'Type a message in English, Hinglish, Hindi, or Tamil...'
+                }
+                disabled={!convId || busy || isTerminalLocked}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && send()}
+              />
+            </div>
             <button
-              className="wa-send-btn"
-              aria-label="Send message"
+              type="button"
+              className={`wa-send-btn ${!draft.trim() && convId && !isTerminalLocked ? 'mic-idle' : ''}`}
+              aria-label={draft.trim() ? 'Send message' : 'Voice message unavailable in demo'}
               disabled={!convId || busy || isTerminalLocked || !draft.trim()}
               onClick={() => send()}
             >
-              <Send size={16} />
+              {draft.trim() ? <Send size={16} /> : <Mic size={17} />}
             </button>
           </div>
         </section>
 
-        {/* RIGHT: Live Glass-Box Pipeline Trace */}
+        {/* RIGHT: Live Option A Semantic Flow Pipeline Trace */}
         <aside className="trace-panel" aria-label="Live pipeline trace">
           <div className="trace-head">
             <div>
@@ -590,21 +777,43 @@ export function Simulator({
               </div>
 
               <div className="trace-stages">
-                <div className={`trace-stage ${detail.language ? 'lit' : ''}`}>
-                  <span className="stage-dot" />
+                <div
+                  className={`trace-stage tone-sky is-${stage1Status} ${isRailLit(stage1Status) ? 'rail-lit' : ''}`}
+                  style={{ '--rail-next': toneVar('indigo') } as CSSProperties}
+                >
+                  <span className="stage-node" aria-hidden="true">
+                    {renderStageGlyph(1, stage1Status)}
+                  </span>
                   <div className="stage-content">
-                    <div className="stage-label">1. Language &amp; Script</div>
+                    <div className="stage-head">
+                      <div className="stage-label">1. Language &amp; Script</div>
+                      <span className="stage-pill">
+                        {stage1Status === 'done' ? labelLanguage(detail.language) : 'Idle'}
+                      </span>
+                    </div>
                     <div className="stage-val">
                       {labelLanguage(detail.language)}
-                      {lastCustomerMsg?.language ? ` (detected from "${lastCustomerMsg.text.slice(0, 22)}${lastCustomerMsg.text.length > 22 ? '…' : ''}")` : ' (opener default)'}
+                      {lastCustomerMsg?.language
+                        ? ` (detected from "${lastCustomerMsg.text.slice(0, 22)}${lastCustomerMsg.text.length > 22 ? '…' : ''}")`
+                        : ' (opener default)'}
                     </div>
                   </div>
                 </div>
 
-                <div className={`trace-stage ${latestPromptMsg || lastCustomerMsg ? 'lit' : ''}`}>
-                  <span className="stage-dot" />
+                <div
+                  className={`trace-stage tone-indigo is-${stage2Status} ${isRailLit(stage2Status) ? 'rail-lit' : ''}`}
+                  style={{ '--rail-next': toneVar('teal') } as CSSProperties}
+                >
+                  <span className="stage-node" aria-hidden="true">
+                    {renderStageGlyph(2, stage2Status)}
+                  </span>
                   <div className="stage-content">
-                    <div className="stage-label">2. PII Scrubbing</div>
+                    <div className="stage-head">
+                      <div className="stage-label">2. PII Scrubbing</div>
+                      <span className="stage-pill">
+                        {piiRedacted ? 'Redacted' : stage2Status === 'done' ? 'Verified' : 'Armed'}
+                      </span>
+                    </div>
                     <div className="stage-val">
                       {piiRedacted
                         ? 'Phone/email/UPI scrubbed before LLM'
@@ -613,10 +822,26 @@ export function Simulator({
                   </div>
                 </div>
 
-                <div className={`trace-stage ${latestAiMsg ? 'lit' : ''}`}>
-                  <span className="stage-dot" />
+                <div
+                  className={`trace-stage tone-${latestTurnGuardrail ? 'rose' : 'teal'} is-${stage3Status} ${isRailLit(stage3Status) ? 'rail-lit' : ''}`}
+                  style={{ '--rail-next': toneVar(stage4Info.tone) } as CSSProperties}
+                >
+                  <span className="stage-node" aria-hidden="true">
+                    {renderStageGlyph(3, stage3Status)}
+                  </span>
                   <div className="stage-content">
-                    <div className="stage-label">3. Decision Engine (Per Turn)</div>
+                    <div className="stage-head">
+                      <div className="stage-label">3. Decision Engine</div>
+                      <span className="stage-pill">
+                        {busy
+                          ? 'Running'
+                          : latestTurnGuardrail
+                            ? 'Guardrail'
+                            : hasRealDecisionTurn
+                              ? `${agentTurns.length} turn${agentTurns.length === 1 ? '' : 's'}`
+                              : 'Template ₹0'}
+                      </span>
+                    </div>
                     <div className="stage-val">
                       {agentTurns.length > 0 ? (
                         <div className="turn-trail">
@@ -649,10 +874,18 @@ export function Simulator({
                   </div>
                 </div>
 
-                <div className={`trace-stage ${validationEvents.length > 0 ? 'lit' : ''}`}>
-                  <span className="stage-dot" />
+                <div
+                  className={`trace-stage tone-${stage4Info.tone} is-${stage4Info.status} ${isRailLit(stage4Info.status) ? 'rail-lit' : ''}`}
+                  style={{ '--rail-next': toneVar(stage5Info.tone) } as CSSProperties}
+                >
+                  <span className="stage-node" aria-hidden="true">
+                    {renderStageGlyph(4, stage4Info.status)}
+                  </span>
                   <div className="stage-content">
-                    <div className="stage-label">4. Policy &amp; Validation Gates</div>
+                    <div className="stage-head">
+                      <div className="stage-label">4. Policy &amp; Validation Gates</div>
+                      <span className="stage-pill">{stage4Info.pill}</span>
+                    </div>
                     <div className="stage-val">
                       {validationEvents.length > 0 ? (
                         <ul className="stage-list">
@@ -667,16 +900,21 @@ export function Simulator({
                   </div>
                 </div>
 
-                <div className={`trace-stage ${latestWriteback ? 'lit-emerald' : ''}`}>
-                  <span className="stage-dot" />
+                <div className={`trace-stage tone-${stage5Info.tone} is-${stage5Info.status}`}>
+                  <span className="stage-node" aria-hidden="true">
+                    {renderStageGlyph(5, stage5Info.status)}
+                  </span>
                   <div className="stage-content">
-                    <div className="stage-label">5. TMS Write-Back Ledger</div>
+                    <div className="stage-head">
+                      <div className="stage-label">5. TMS Write-Back Ledger</div>
+                      <span className="stage-pill">{stage5Info.pill}</span>
+                    </div>
                     <div className="stage-val">
                       {latestWriteback ? (
                         <>
                           <div className="btn-row" style={{ marginTop: 2 }}>
                             <span className="status-chip">
-                              <span className="dot emerald" />
+                              <span className={`dot ${latestWriteback.reconciled ? 'indigo' : latestWriteback.status === 'COMMITTED' ? 'emerald' : 'rose'}`} />
                               {labelAction(latestWriteback.action)} · {latestWriteback.status}
                             </span>
                             <button
@@ -738,14 +976,16 @@ export function Simulator({
                 </div>
                 {[...detail.timeline_events].reverse().map((ev) => {
                   const isOpen = expandedEvId === ev.id;
+                  const tone = eventFlowTone(ev.event_type);
                   return (
-                    <div key={ev.id} className="mini-event-wrap">
+                    <div key={ev.id} className={`mini-event-wrap tone-${tone}`}>
                       <button
                         type="button"
                         className="mini-event mini-event-btn"
                         onClick={() => setExpandedEvId(isOpen ? null : ev.id)}
                       >
                         <span className="mini-event-type">
+                          <span className="mini-ev-dot" aria-hidden="true" />
                           {isOpen ? '▾ ' : '▸ '}
                           {labelEvent(ev.event_type)}
                         </span>

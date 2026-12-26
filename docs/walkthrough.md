@@ -9,8 +9,8 @@
 | Time | Segment | What to Show / Say |
 |---|---|---|
 | **0:00 – 2:30** | **Discovery & Problem (M1)** | Open [docs/discovery.md](discovery.md) + **Overview** tab. 18% COD fails → ₹150–₹200 RTO freight loss; 35% manual phone reach. Grounded findings from 2,000 NDR rows: `preferred_language = null` in **30.7%**, `ADDRESS_ISSUE` = **23.1%**, attempt 2 = **50.8%**, Sunday `2026-12-27` returns `422 SUNDAY`. |
-| **2:30 – 7:00** | **Live Demo (M3 + M4 + M6)** | Switch to **Live Demo** (WhatsApp Web + Glass-Box Pipeline Trace). Run 1) Sunday rejection → `"28 morning"` → confirm; 2) Bad pincode `41102` → `411021` → confirm; 3) Click any event JSON + masked prompt button to show **no PII sent to Gemini** and exact `Idempotency-Key` HTTP write-back. |
-| **7:00 – 10:30** | **Ops Console & Brand Policy (M5 + G2)** | Switch to **Ops Console** (3-col Queue \| Chat \| Timeline above the fold on 1280×720). Show human takeover toggle, 1-reminder cap, Analytics/Sync drawers, Audit Inspector (Escape closes), masked exception CSV export. Switch to **Brand Policy** — note the **global no-discount invariant** (`allow_discounts = false` enforced server-side in `PUT /api/brands/{brand}`). |
+| **2:30 – 7:00** | **Live Demo (M3 + M4 + M6)** | Switch to **Live Demo** (modern WhatsApp Web UI + connected Semantic Flow Pipeline Trace). Note the **dynamic reply chips** adapting per turn (`ADDRESS_ISSUE` → bad pin → fix pin → confirm, with IST non-Sunday dates and collapsible `Traps ▾` toggle). Run 1) Sunday rejection → `"28 morning"` → confirm; 2) Bad pincode `41102` → `411021` → confirm; 3) Click any color-coded event JSON + masked prompt button to show **no PII sent to Gemini** and exact `Idempotency-Key` HTTP write-back. |
+| **7:00 – 10:30** | **Ops Console & Brand Policy (M5 + G2)** | Switch to **Ops Console** (3-col Queue \| unified WhatsApp Web Chat \| colored Semantic Flow Timeline above the fold on 1280×720). Show human takeover toggle, 1-reminder cap, Analytics/Sync drawers, Audit Inspector (Escape closes), masked exception CSV export. Switch to **Brand Policy** — note the **global no-discount invariant** (`allow_discounts = false` enforced server-side in `PUT /api/brands/{brand}`). |
 | **10:30 – 14:30** | **Architecture & Failure Modes (M2)** | Walk through `app/tms_client.py` (`TenantRateLimiter` 30 RPM per key with reserved headroom for interactive/eval calls, `writeback_ledger`, **read-before-retry reconciliation**) and `app/agent.py` (deterministic state machine + confirmation gate + bounded `_conv_locks`). |
 | **14:30 – 17:30** | **G1 Evals & Unit Economics** | Show [eval/report.md](../eval/report.md) (**300/300 fallback**, **11/11** bad pincodes, **51/51** dropped writes reconciled, **0** double-bookings), [eval/report_live_30.md](../eval/report_live_30.md) (**30/30 live Gemini**, **₹0.0145/rescued** vs. < ₹10 target), and [eval/report_live_pincode11.md](../eval/report_live_pincode11.md) (**11/11 live Gemini bad-pincode rejections** across EN/Hinglish/HI/TA, **6/6** dropped writes reconciled, **₹0.0318/rescued**, survived free-tier 429/503 failovers cleanly!). |
 | **17:30 – 20:00** | **Non-Scope & Production Roadmap** | Outbound voice cut (free Twilio trial only dials verified numbers). Auth/RBAC deferred for evaluator frictionless demo. Phase 2: verified SIP trunking for `HANDED_TO_OPS`, SSO/RBAC for Gurugram's 40-person desk, Week-1 shadow rollout (10% → 50%). |
@@ -35,7 +35,7 @@
 - Interactive/eval calls pass `priority=True` to `TenantRateLimiter`; background polling passes `priority=False` and leaves 5 RPM reserved headroom so polling never starves live replies.
 
 ### Multi-Tenant Security & PII Masking (M6)
-- Per-tenant `tms_api_key` encrypted with Fernet at rest (`app/security.py`), never logged or returned in API responses.
+- Per-tenant `tms_api_key` encrypted with Fernet at rest (`app/security.py`), never logged or returned in API responses; stale threads encrypted with a different `KEY_ENCRYPTION_SECRET` roll back cleanly and return `409 Conflict` in `POST /api/simulator/{id}/message` instead of throwing an unhandled `500`.
 - Gemini API key sent in HTTP header (not query string); `PIIRedactingFilter` in `app/main.py` redacts phones/emails/UPI/`?key=` across uvicorn & httpx loggers.
 - Stored TMS phone numbers, full customer names, and original street addresses are **never** sent to Gemini.
 - Customer-typed phones/emails/UPI IDs are scrubbed before LLM (`scrub_pii_for_llm`); 6-digit pincodes and customer-typed address corrections during `ADDRESS_ISSUE` are intentionally preserved solely for structured extraction and redacted from logs.
@@ -67,7 +67,10 @@
 | SQLAlchemy URL normalizer (`sslmode`→`ssl`, strip `channel_binding`) | [app/config.py](../app/config.py) |
 | G1 eval harness (`--mode live`, `--only-pincode-reject`) | [eval/run_eval.py](../eval/run_eval.py) |
 | Live deployed URL end-to-end smoke test | [eval/smoke_test.py](../eval/smoke_test.py) |
-| Live Demo + Glass-Box Pipeline Trace UI | [frontend/src/components/Simulator.tsx](../frontend/src/components/Simulator.tsx) |
+| Live Demo + Semantic Flow Pipeline Trace UI | [frontend/src/components/Simulator.tsx](../frontend/src/components/Simulator.tsx) |
+| Ops Console (unified WhatsApp Web + Event History rail) | [frontend/src/components/OpsConsole.tsx](../frontend/src/components/OpsConsole.tsx) |
+| Dynamic context-aware quick-reply engine (IST Sunday-safe) | [frontend/src/suggestions.ts](../frontend/src/suggestions.ts) |
+| Shared labels & Option A Semantic Flow event tones | [frontend/src/format.ts](../frontend/src/format.ts) |
 
 ---
 

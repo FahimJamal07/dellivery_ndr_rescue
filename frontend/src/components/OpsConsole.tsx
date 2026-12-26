@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
 import {
   Activity,
+  BadgeCheck,
   BarChart3,
   Bell,
   CheckCheck,
@@ -8,17 +10,23 @@ import {
   Download,
   Eye,
   Hand,
+  Lock,
   MessageCircle,
+  Mic,
+  Plus,
   RefreshCw,
   Send,
   ShieldAlert,
   ShieldCheck,
+  Smile,
   UserCheck,
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { BrandMark } from './BrandMark';
 import {
   displayCustomerName,
+  eventFlowTone,
   fmtTime,
   fmtUptime,
   fmtWaitDuration,
@@ -29,7 +37,18 @@ import {
   labelState,
   stateBadgeClass,
 } from '../format';
+import type { FlowTone } from '../format';
 import type { ConversationDetail, ConversationSummary, OpsMetrics } from '../types';
+
+function flowDotVar(tone: FlowTone): string {
+  if (tone === 'emerald') return 'var(--flow-emerald-dot)';
+  if (tone === 'amber') return 'var(--flow-amber-dot)';
+  if (tone === 'rose') return 'var(--flow-rose-dot)';
+  if (tone === 'sky') return 'var(--flow-sky)';
+  if (tone === 'indigo') return 'var(--flow-indigo)';
+  if (tone === 'teal') return 'var(--flow-teal)';
+  return '#94a3b8';
+}
 
 interface Props {
   isActive?: boolean;
@@ -566,17 +585,25 @@ export function OpsConsole({
           </div>
         </section>
 
-        {/* CENTER: Clean Conversation */}
+        {/* CENTER: Modern WhatsApp Web Conversation */}
         <section className="panel" aria-label="Conversation view">
-          <div className="panel-head chat-head-row">
+          <div className="panel-head chat-head-row ops-wa-head">
             <div className="chat-head-info">
               {detail ? (
-                <>
-                  <span className="awb">{detail.awb}</span>
-                  <span className="chat-head-sub">
-                    {detail.brand} · {displayCustomerName(detail.customer_name)} ({detail.customer_phone_masked})
-                  </span>
-                </>
+                <div className="ops-wa-profile">
+                  <div className="wa-avatar-ring" style={{ width: 32, height: 32 }}>
+                    <BrandMark variant="channel" size={32} />
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="ops-wa-title">
+                      <span className="awb">{detail.awb}</span>
+                      <BadgeCheck size={13} className="wa-verified-icon" aria-label="Verified business" />
+                    </div>
+                    <div className="ops-wa-sub">
+                      {detail.brand} · {displayCustomerName(detail.customer_name)} ({detail.customer_phone_masked})
+                    </div>
+                  </div>
+                </div>
               ) : (
                 'Conversation'
               )}
@@ -614,7 +641,15 @@ export function OpsConsole({
             <div className="empty-state">Select a shipment from the queue to inspect its thread.</div>
           ) : (
             <>
-              <div className="chat-scroll wa-subtle-bg">
+              <div className="chat-scroll wa-subtle-bg ops-chat-scroll">
+                <div className="wa-date-pill">Today</div>
+                <div className="wa-encrypt-pill">
+                  <Lock size={11} />
+                  <span>
+                    Official WhatsApp Business thread · customer PII scrubbed before AI calls.
+                  </span>
+                </div>
+
                 {(detail.state === 'AWAITING_REPLY' || detail.state === 'REMINDED') && (
                   <div className="state-banner info">
                     <span>
@@ -666,22 +701,30 @@ export function OpsConsole({
                   </div>
                 )}
 
-                {detail.messages.map((m) => {
+                {detail.messages.map((m, i) => {
                   const isCust = m.role === 'customer';
                   const isOps = m.role === 'human_ops';
+                  const prev = detail.messages[i - 1];
+                  const isFirstInGroup = !prev || prev.role !== m.role;
                   return (
-                    <div key={m.id} className={`bubble-wrap ${m.role}`}>
-                      <div className={`bubble ${isCust ? 'customer' : isOps ? 'human_ops' : 'agent'}`}>
+                    <div
+                      key={m.id}
+                      className={`bubble-wrap ${m.role} ${isFirstInGroup ? 'new-group' : ''}`}
+                    >
+                      <div
+                        className={`bubble ${isCust ? 'customer' : isOps ? 'human_ops' : 'agent'} ${isFirstInGroup ? 'has-tail' : ''}`}
+                      >
                         {isOps && <div className="wa-ops-tag">Gurugram NDR Desk</div>}
-                        <div>{m.text}</div>
-                        <div className="wa-meta">
+                        <span className="wa-text">{m.text}</span>
+                        <span className={`wa-text-spacer ${isCust ? 'out' : ''}`} aria-hidden="true" />
+                        <span className="wa-meta">
                           <span>{fmtTime(m.created_at)}</span>
                           {isCust && (
-                            <span className="wa-ticks">
-                              <CheckCheck size={12} />
+                            <span className="wa-ticks" aria-label="Read">
+                              <CheckCheck size={13} />
                             </span>
                           )}
-                        </div>
+                        </span>
                       </div>
                       <div className="bubble-meta">
                         <span>{isCust ? 'Customer' : isOps ? 'Ops desk' : m.provider === 'gemini' ? 'AI agent' : 'Template'}</span>
@@ -729,25 +772,34 @@ export function OpsConsole({
                   </span>
                 </div>
               ) : (
-                <div className="composer">
-                  <label htmlFor="ops-reply-input" className="sr-only">Manual ops reply</label>
-                  <input
-                    id="ops-reply-input"
-                    name="ops_reply_input"
-                    className="input"
-                    placeholder="Reply manually as Gurugram NDR desk (auto-pauses AI)..."
-                    disabled={busy}
-                    value={opsText}
-                    onChange={(e) => setOpsText(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && handleOpsSend()}
-                  />
+                <div className="wa-composer">
+                  <div className="wa-composer-pill">
+                    <button type="button" className="wa-composer-icon" tabIndex={-1} aria-label="Emoji (demo)">
+                      <Smile size={17} strokeWidth={1.8} />
+                    </button>
+                    <button type="button" className="wa-composer-icon" tabIndex={-1} aria-label="Attach (demo)">
+                      <Plus size={17} strokeWidth={1.9} />
+                    </button>
+                    <label htmlFor="ops-reply-input" className="sr-only">Manual ops reply</label>
+                    <input
+                      id="ops-reply-input"
+                      name="ops_reply_input"
+                      className="wa-input"
+                      placeholder="Reply manually as Gurugram NDR desk (auto-pauses AI)..."
+                      disabled={busy}
+                      value={opsText}
+                      onChange={(e) => setOpsText(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && handleOpsSend()}
+                    />
+                  </div>
                   <button
-                    className="btn btn-primary"
+                    type="button"
+                    className={`wa-send-btn ${!opsText.trim() ? 'mic-idle' : ''}`}
+                    aria-label={opsText.trim() ? 'Send ops reply' : 'Voice message unavailable'}
                     disabled={busy || !opsText.trim()}
                     onClick={handleOpsSend}
                   >
-                    <Send size={13} />
-                    Send
+                    {opsText.trim() ? <Send size={15} /> : <Mic size={16} />}
                   </button>
                 </div>
               )}
@@ -769,7 +821,10 @@ export function OpsConsole({
                 <div className="tl-section">
                   <div className="field-label">TMS Write-Back Proof</div>
                   {detail.writeback_ledger.map((l) => (
-                    <div key={l.idempotency_key} className="ledger-card">
+                    <div
+                      key={l.idempotency_key}
+                      className={`ledger-card ${l.reconciled ? 'reconciled' : l.status !== 'COMMITTED' ? 'failed' : ''}`}
+                    >
                       <div className="queue-top">
                         <strong>{labelAction(l.action)}</strong>
                         <span className="status-chip">
@@ -813,32 +868,44 @@ export function OpsConsole({
               <div className="tl-section">
                 <div className="field-label">Event History</div>
                 <div className="tl-rail">
-                  {detail.timeline_events.map((ev) => (
-                    <div key={ev.id} className="tl-event">
-                      <span className="tl-node" aria-hidden="true" />
-                      <div className="tl-top">
-                        <span className="tl-ev-title">{labelEvent(ev.event_type)}</span>
-                        <span className="tl-time tabular">{fmtTime(ev.created_at)}</span>
+                  {detail.timeline_events.map((ev, idx) => {
+                    const tone = eventFlowTone(ev.event_type);
+                    const nextEv = detail.timeline_events[idx + 1];
+                    const nextTone = nextEv ? eventFlowTone(nextEv.event_type) : tone;
+                    const isLatest = idx === detail.timeline_events.length - 1;
+                    return (
+                      <div
+                        key={ev.id}
+                        className={`tl-event tone-${tone} ${isLatest ? 'is-latest' : ''}`}
+                        style={{ '--rail-next': flowDotVar(nextTone) } as CSSProperties}
+                      >
+                        <span className="tl-node" aria-hidden="true" />
+                        <div className="tl-card">
+                          <div className="tl-top">
+                            <span className="tl-ev-title">{labelEvent(ev.event_type)}</span>
+                            <span className="tl-time tabular">{fmtTime(ev.created_at)}</span>
+                          </div>
+                          <div className="tl-summary">{ev.summary}</div>
+                          {ev.details_json && (
+                            <button
+                              className="xray-toggle"
+                              style={{ marginTop: 3 }}
+                              onClick={() =>
+                                setAudit({
+                                  title: labelEvent(ev.event_type),
+                                  subtitle: `${detail.awb} · ${fmtTime(ev.created_at)}`,
+                                  json: ev.details_json!,
+                                })
+                              }
+                            >
+                              <Eye size={10} />
+                              JSON
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="tl-summary">{ev.summary}</div>
-                      {ev.details_json && (
-                        <button
-                          className="xray-toggle"
-                          style={{ marginTop: 3 }}
-                          onClick={() =>
-                            setAudit({
-                              title: labelEvent(ev.event_type),
-                              subtitle: `${detail.awb} · ${fmtTime(ev.created_at)}`,
-                              json: ev.details_json!,
-                            })
-                          }
-                        >
-                          <Eye size={10} />
-                          JSON
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             </div>

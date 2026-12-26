@@ -83,6 +83,47 @@ export function labelEvent(evType: string): string {
   return EVENT_LABELS[evType] ?? evType.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
 }
 
+export type FlowTone = 'sky' | 'indigo' | 'teal' | 'emerald' | 'amber' | 'rose' | 'slate';
+
+const EVENT_TONES: Record<string, FlowTone> = {
+  // Stage 1: Intake & Outreach (Sky)
+  NDR_INGESTED: 'sky',
+  OUTREACH_SENT: 'sky',
+  // Stage 2: Privacy / Verification (Indigo)
+  PINCODE_CHECKED: 'indigo',
+  // Stage 3: Decision / Proposal (Teal)
+  PROPOSAL_CREATED: 'teal',
+  OFF_TOPIC_REDIRECT: 'teal',
+  // Stage 4: Validation Warnings & Ops Transitions (Amber)
+  PINCODE_REJECTED: 'amber',
+  PINCODE_CHECK_ERROR: 'amber',
+  SUNDAY_REJECTED: 'amber',
+  DATE_REJECTED: 'amber',
+  PROPOSAL_REJECTED: 'amber',
+  REMINDER_SENT: 'amber',
+  HANDED_TO_OPS: 'amber',
+  HUMAN_TAKEOVER_ON: 'amber',
+  HUMAN_TAKEOVER_OFF: 'teal',
+  HUMAN_OPS_REPLY: 'amber',
+  CUSTOMER_MSG_HUMAN_QUEUE: 'amber',
+  // Safety Blocks & Failures (Rose)
+  NO_PROMISE_ENFORCED: 'rose',
+  GUARDRAIL_TRIGGERED: 'rose',
+  BRAND_POLICY_BLOCKED: 'rose',
+  OPT_OUT_COMMITTED: 'rose',
+  OPT_OUT_BLOCKED: 'rose',
+  CLOSED_POLITE: 'rose',
+  WRITEBACK_FAILED: 'rose',
+  WRITEBACK_VALIDATION_ERROR: 'rose',
+  // Stage 5: Committed / Reconciled Write-Back (Emerald)
+  WRITEBACK_COMMITTED: 'emerald',
+  WRITEBACK_RECONCILED: 'emerald',
+};
+
+export function eventFlowTone(evType: string): FlowTone {
+  return EVENT_TONES[evType] ?? 'slate';
+}
+
 export function stateBadgeClass(state: string): string {
   if (state === 'RESOLVED') return 'emerald';
   if (state === 'OPTED_OUT' || state === 'CLOSED_POLITE') return 'rose';

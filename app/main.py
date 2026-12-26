@@ -467,8 +467,17 @@ async def simulator_message(
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    replies = await orch.handle_customer_message(session, conv=conv, text=body.text)
-    await session.commit()
+    try:
+        replies = await orch.handle_customer_message(session, conv=conv, text=body.text)
+        await session.commit()
+    except ValueError as exc:
+        if "Unable to decrypt stored TMS API key" in str(exc):
+            await session.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail="This older thread was encrypted with a different KEY_ENCRYPTION_SECRET. Restore that secret or start a fresh scenario above.",
+            ) from exc
+        raise
     return {
         "conversation_id": conv.id,
         "state": conv.state,

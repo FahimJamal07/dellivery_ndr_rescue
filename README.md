@@ -43,7 +43,8 @@ flowchart LR
    - Customer messages have phones, emails, and UPI IDs scrubbed before calling Gemini *(address text during `ADDRESS_ISSUE` is preserved solely for structured extraction and redacted from logs)*.
    - Post-LLM deterministic guardrail blocks unauthorized refund/discount/free-delivery promises across EN, Hinglish, HI, and TA.
    - `STOP` works in every state (while carefully distinguishing angry abuse like `"stop wasting my time"`).
-7. **Ops Console X-Ray:** Expandable masked LLM payloads, exact `Idempotency-Key` + retry/reconciliation trace, human takeover toggle, 1-reminder cap, live brand policy enforcement (G2), ₹/rescued unit economics, and 1-click masked exception CSV export.
+7. **Unified Modern WhatsApp Web UI & Ops Console X-Ray:** Both **Live Demo** and **Ops Console** share a current WhatsApp Web thread layout (light header, Meta Verified badge, inline SVG doodle wallpaper, grouped speech-tail bubbles, inline timestamps/blue ticks, typing indicator, floating pill composer with circular `Mic ↔ Send` button) paired with a connected **Semantic Flow** colored timeline rail (Sky → Indigo → Teal → Emerald, Amber on validation rejections, Rose on guardrail/policy blocks). Live Demo adds **dynamic context-aware reply chips** driven by `state`, `reason_code`, `pending_proposal`, `language`, and latest rejection events (with IST non-Sunday date awareness and a collapsible `Traps ▾` toggle). Also includes expandable masked LLM payloads, exact `Idempotency-Key` + retry/reconciliation trace, human takeover toggle, 1-reminder cap, live brand policy enforcement (G2), ₹/rescued unit economics, and 1-click masked exception CSV export.
+8. **Safe Encryption-Key Drift Handling:** Undecryptable legacy `tms_api_key_enc` rows roll back cleanly and return `409 Conflict` with an actionable message on `POST /api/simulator/{id}/message` instead of leaving partial inbound writes or throwing an unhandled `500`.
 
 ---
 

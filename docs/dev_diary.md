@@ -53,13 +53,18 @@ All six scenarios worked on the first shot — Sunday rejection into `"28 mornin
 
 ---
 
-## Day 3 — Final Checks & Walkthrough Prep
+## Day 3 — UI Polish, Dynamic Replies, Key-Mismatch Hardening & Final Checks
 
-Still ahead before the Sunday night deadline, keeping it low-stress and focused:
-- Click through every tab on the live Render app with fresh eyes and make sure the uptime pinger has kept it warm with no weird errors.
-- Do one direct test against the exact automated grading hook with my sandbox key just for peace of mind.
-- Practice walking through the project in 20 minutes — focusing on the real trade-offs and bugs I ran into (why I kept the stack simple, how we prevent double-bookings when writes drop, missing language metadata, Sunday delivery rules, bad pincodes, and surviving LLM hiccups) instead of just listing features.
-- Submit calmly well before the Sunday night cutoff.
+Went back through the Live Demo and Ops Console from a demo viewer's perspective and tightened the parts that still felt static or slightly dated:
+- **Dynamic reply suggestions (`frontend/src/suggestions.ts`):** Previously quick-reply chips were hardcoded per scenario tab, so opening an `ADDRESS_ISSUE` thread from Ops Console could still show reschedule chips. Replaced them with a pure client-side suggestion engine keyed off live `state`, `reason_code`, `pending_proposal`, `language`, and latest rejection events — with IST non-Sunday dates built in and edge traps tucked behind a collapsible `Traps ▾` toggle.
+- **Modern WhatsApp Web parity:** Updated both **Live Demo** and **Ops Console** to match current WhatsApp Web — light header, Meta Verified blue check, inline SVG doodle wallpaper, grouped bubbles with curved speech tails and inline timestamps/blue ticks, typing indicator, and a floating pill composer with a circular `Mic ↔ Send` button. Also locked `.page-demo` with flex sizing so the composer and chips bar never clip below the fold when the Connection drawer or error toast is open.
+- **Semantic Flow colored timeline (`frontend/src/format.ts`):** Connected the 5-stage pipeline trace and the Ops Console event rail with a continuous gradient vertical rail, circular node badges, status pills, and soft left-accent tints (Sky intake → Indigo privacy/reconciled → Teal decision → Emerald saved, Amber warnings, Rose blocks).
+- **Hardening & edge catches:** While testing against older local DB rows after a `KEY_ENCRYPTION_SECRET` change, caught an unhandled `500` on `decrypt_secret()` — updated `POST /api/simulator/{id}/message` to roll back cleanly and return `409 Conflict` with a clear explanation. Also ran `pytest` (25/26 green; the single failure is literally the bot correctly rejecting `"Tomorrow"` on Saturday 26 Dec because tomorrow is Sunday 27 Dec). Next up: reviewing our TMS-outage resilience plan (outbox replay for failed write-backs, graceful `start_conversation` fallback, and an explicit offline demo mode for judge walkthroughs if the CloudFront sandbox flakes).
+
+Still ahead before the Sunday night deadline:
+- Approve and implement the TMS-outage resilience plan once reviewed.
+- Click through every tab on the live Render app with fresh eyes and confirm the uptime pinger has kept it warm.
+- Do one direct check against the exact automated grading hook with my sandbox key and practice the 20-minute walkthrough.
 
 ---
 
