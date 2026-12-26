@@ -100,6 +100,7 @@ class SimulateNdrRequest(BaseModel):
     ] = "CUSTOMER_NOT_REACHABLE"
     language: Optional[Literal["en", "hi", "ta"]] = None
     customer_name: str = "Demo Customer"
+    local_demo: bool = False
 
 
 class MessageOut(BaseModel):
@@ -148,6 +149,7 @@ class ConversationSummaryOut(BaseModel):
     reminder_count: int
     human_takeover: bool
     is_eval: bool
+    is_local_demo: bool = False
     total_cost_inr: float
     created_at: datetime
     updated_at: datetime

@@ -489,8 +489,8 @@ class TMSClient:
         for attempt in range(1, self.max_retries + 2):
             ledger.attempts = (ledger.attempts or 0) + 1
 
-            # Read-before-retry: if a previous attempt timed out/5xx'd, inspect TMS state first!
-            if attempt > 1:
+            # Read-before-retry: if a previous attempt (or prior run) timed out/5xx'd, inspect TMS state first!
+            if attempt > 1 or ledger.attempts > 1:
                 try:
                     snapshot = await self.get_shipment(api_key, awb, priority=True)
                     if _matches_expected_state(action, payload, snapshot):

@@ -12,12 +12,14 @@ from app import templates
 from app.dates import resolve_reattempt_date, today_ist
 from app.languages import detect_language
 from app.llm import LLMService, get_llm_service
+from app.local_demo import LOCAL_DEMO_MARKER, LocalDemoTMSClient, is_local_demo_conv
 from app.models import (
     BrandConfig,
     Conversation,
     Message,
     OptOutRegistry,
     TimelineEvent,
+    WritebackLedger,
     utcnow,
 )
 from app.safety import (
@@ -152,6 +154,10 @@ class NDRRescueOrchestrator:
     ):
         self.tms = tms_client or get_tms_client()
         self.llm = llm_service or get_llm_service()
+        self._local_demo_tms = LocalDemoTMSClient()
+
+    def _tms_for_conv(self, conv: Conversation) -> Any:
+        return self._local_demo_tms if is_local_demo_conv(conv) else self.tms
 
     async def start_conversation(
         self,
@@ -161,13 +167,47 @@ class NDRRescueOrchestrator:
         tms_api_key: str,
         is_eval: bool = False,
         ndr_snapshot: Optional[dict[str, Any]] = None,
+        local_demo: bool = False,
     ) -> tuple[Conversation, list[str]]:
         """Bootstrap a conversation from TMS NDR + shipment state and send the right opener."""
-        tenant_hash = hash_tenant_key(tms_api_key)
+        # Hard isolation: local_demo is strictly for explicit opt-in /api/simulator/* threads.
+        use_local = bool(local_demo and not is_eval)
+        tenant_hash = "local-demo" if use_local else hash_tenant_key(tms_api_key)
 
-        # Fetch NDR event (customer, reason_code, remark, items, cod_amount) + shipment snapshot
-        ndr = ndr_snapshot or await self.tms.get_ndr_by_awb(tms_api_key, awb, priority=True)
-        shipment = await self.tms.get_shipment(tms_api_key, awb, priority=True)
+        ndr: Optional[dict[str, Any]] = ndr_snapshot
+        shipment: dict[str, Any] = {}
+        degraded_events: list[tuple[str, str, dict[str, Any]]] = []
+
+        if use_local:
+            if ndr is None:
+                raise ValueError("local_demo requires an ndr_snapshot")
+        else:
+            ndr_err: Optional[TMSError] = None
+            ship_err: Optional[TMSError] = None
+            if ndr is None:
+                try:
+                    ndr = await self.tms.get_ndr_by_awb(tms_api_key, awb, priority=True)
+                except TMSError as exc:
+                    ndr_err = exc
+                    logger.warning("get_ndr_by_awb degraded for %s: %s", awb, exc)
+
+            try:
+                shipment = await self.tms.get_shipment(tms_api_key, awb, priority=True)
+            except TMSError as exc:
+                ship_err = exc
+                logger.warning("get_shipment degraded for %s: %s", awb, exc)
+
+            if ndr is None and not shipment:
+                raise ship_err or ndr_err or TMSError(f"Unable to fetch NDR or shipment for {awb}")
+
+            if ndr_err is not None:
+                degraded_events.append(
+                    ("NDR_FETCH_DEGRADED", f"Proceeded from shipment snapshot after NDR read failed: {ndr_err}", {"error": str(ndr_err)})
+                )
+            if ship_err is not None:
+                degraded_events.append(
+                    ("SHIPMENT_FETCH_DEGRADED", f"Proceeded from NDR snapshot + local OptOutRegistry after shipment read failed: {ship_err}", {"error": str(ship_err)})
+                )
 
         if ndr is None:
             # Synthesize minimal record if shipment exists without NDR feed row
@@ -208,7 +248,7 @@ class NDRRescueOrchestrator:
         conv = Conversation(
             id=conv_id,
             tenant_key_hash=tenant_hash,
-            tms_api_key_enc=encrypt_secret(tms_api_key),
+            tms_api_key_enc=LOCAL_DEMO_MARKER if use_local else encrypt_secret(tms_api_key),
             awb=awb,
             ndr_id=ndr.get("ndr_id"),
             brand=brand,
@@ -241,8 +281,19 @@ class NDRRescueOrchestrator:
                 "attempt_no": conv.attempt_no,
                 "cod_amount": conv.cod_amount,
                 "preferred_language": pref_lang,
+                "local_demo": use_local,
             },
         )
+        if use_local:
+            _add_timeline(
+                session,
+                conv,
+                "LOCAL_DEMO_MODE",
+                "Started offline from pilot_pack sample (simulated TMS — no live write-backs)",
+                {"local_demo": True},
+            )
+        for ev_type, ev_summary, ev_details in degraded_events:
+            _add_timeline(session, conv, ev_type, ev_summary, ev_details)
 
         if already_opted_out:
             _add_timeline(session, conv, "OPT_OUT_BLOCKED", "Customer already opted out — no outreach sent")
@@ -316,7 +367,7 @@ class NDRRescueOrchestrator:
             await session.flush()
             return []
 
-        api_key = decrypt_secret(conv.tms_api_key_enc)
+        api_key = "" if is_local_demo_conv(conv) else decrypt_secret(conv.tms_api_key_enc)
         brand_cfg = await get_brand_config(session, conv.brand)
         allowed = list(brand_cfg.allowed_actions or DEFAULT_ALLOWED_ACTIONS)
         conv.language = detected_lang
@@ -632,7 +683,9 @@ class NDRRescueOrchestrator:
                 return [reply]
 
             try:
-                pin_res = await self.tms.check_pincode(api_key, merged_pin, session=session, priority=True)
+                pin_res = await self._tms_for_conv(conv).check_pincode(
+                    api_key, merged_pin, session=session, priority=True
+                )
             except TMSError as exc:
                 logger.warning("Pincode check failed: %s", exc)
                 reply = templates.tms_temp_error(conv.language)
@@ -726,7 +779,7 @@ class NDRRescueOrchestrator:
             )
 
         try:
-            wb = await self.tms.execute_writeback(
+            wb = await self._tms_for_conv(conv).execute_writeback(
                 session,
                 conversation_id=conv.id,
                 api_key=api_key,
@@ -769,7 +822,7 @@ class NDRRescueOrchestrator:
         action = proposal["action"]
         payload = proposal["payload"]
         try:
-            wb = await self.tms.execute_writeback(
+            wb = await self._tms_for_conv(conv).execute_writeback(
                 session,
                 conversation_id=conv.id,
                 api_key=api_key,
@@ -873,3 +926,108 @@ class NDRRescueOrchestrator:
         _add_timeline(session, conv, "REMINDER_SENT", "Sent single follow-up reminder (1/1 max)")
         await session.flush()
         return {"status": "reminded", "reminder_count": conv.reminder_count, "message": msg_text}
+
+
+async def replay_failed_writebacks(
+    session: AsyncSession,
+    tms_client: TMSClient,
+    *,
+    limit: int = 20,
+) -> dict[str, int]:
+    """Safely replay transient FAILED/PENDING writeback ledger rows using identical Idempotency-Keys.
+
+    Skips permanent 4xx validation errors (except 429), offline local demo threads,
+    and undecryptable legacy keys. Uses read-before-retry reconciliation inside execute_writeback
+    so replaying can never double-book.
+    """
+    stmt = (
+        select(WritebackLedger)
+        .where(WritebackLedger.status.in_(("FAILED", "PENDING")))
+        .order_by(WritebackLedger.updated_at.asc())
+        .limit(limit)
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    counts = {
+        "checked": 0,
+        "committed": 0,
+        "reconciled": 0,
+        "still_failed": 0,
+        "skipped_validation": 0,
+        "skipped_local_demo": 0,
+        "skipped_key_error": 0,
+    }
+
+    for ledger in rows:
+        counts["checked"] += 1
+        # Permanent 4xx validation error (not rate-limit 429) — never blindly replay
+        if ledger.http_status is not None and 400 <= ledger.http_status < 500 and ledger.http_status != 429:
+            counts["skipped_validation"] += 1
+            continue
+
+        conv = await session.get(Conversation, ledger.conversation_id)
+        if conv is None:
+            counts["skipped_validation"] += 1
+            continue
+        if is_local_demo_conv(conv):
+            counts["skipped_local_demo"] += 1
+            continue
+
+        try:
+            api_key = decrypt_secret(conv.tms_api_key_enc)
+        except ValueError:
+            counts["skipped_key_error"] += 1
+            continue
+
+        try:
+            wb = await tms_client.execute_writeback(
+                session,
+                conversation_id=conv.id,
+                api_key=api_key,
+                awb=ledger.awb,
+                action=ledger.action,
+                payload=ledger.payload_json or {},
+            )
+        except TMSValidationError:
+            counts["skipped_validation"] += 1
+            continue
+        except TMSError:
+            counts["still_failed"] += 1
+            continue
+
+        if ledger.action == "opt_out":
+            conv.opted_out = True
+            conv.state = "OPTED_OUT"
+        else:
+            conv.state = "RESOLVED"
+            payment_link = (wb.response or {}).get("payment_link")
+            if ledger.action == "prepaid" and payment_link:
+                conv.payment_link = str(payment_link)
+        conv.pending_proposal = None
+        conv.outcome_action = ledger.action
+        conv.outcome_payload = ledger.payload_json or {}
+        conv.resolved_at = utcnow()
+
+        ev_type = "WRITEBACK_RECONCILED" if wb.reconciled else "WRITEBACK_COMMITTED"
+        _add_timeline(
+            session,
+            conv,
+            ev_type,
+            f"Outbox replay succeeded for {ledger.action} ({wb.status}, {wb.attempts} attempt(s))",
+            {
+                "action": ledger.action,
+                "idempotency_key": wb.idempotency_key,
+                "status": wb.status,
+                "http_status": wb.http_status,
+                "attempts": wb.attempts,
+                "reconciled": wb.reconciled,
+                "replayed": True,
+                "trace": wb.trace,
+            },
+        )
+        await session.flush()
+        if wb.reconciled:
+            counts["reconciled"] += 1
+        else:
+            counts["committed"] += 1
+
+    return counts

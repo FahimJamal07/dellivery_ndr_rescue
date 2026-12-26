@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     tms_base_url: str = "https://d2fx6o52qv8n2b.cloudfront.net"
     default_tms_api_key: str = ""
     tms_rpm_limit: int = 30
-    tms_max_retries: int = 4
+    tms_max_retries: int = 5
     tms_timeout_seconds: float = 12.0
     tms_pincode_cache_ttl_seconds: int = 86400
 
@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     eval_hooks_enabled: bool = True
     reminder_after_seconds: int = 7200
     auto_poll_interval_seconds: int = 0
+    outbox_retry_interval_seconds: int = 0
+    allow_local_demo_fallback: bool = True
 
     @property
     def gemini_model_list(self) -> List[str]:

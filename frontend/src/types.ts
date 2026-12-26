@@ -18,6 +18,7 @@ export interface ConversationSummary {
   reminder_count: number;
   human_takeover: boolean;
   is_eval: boolean;
+  is_local_demo?: boolean;
   total_cost_inr: number;
   created_at: string;
   updated_at: string;
@@ -140,5 +141,7 @@ export interface ConfigStatus {
   tms_rpm_limit: number;
   database_dialect: string;
   auto_poll_interval_seconds?: number;
+  outbox_retry_interval_seconds?: number;
+  allow_local_demo_fallback?: boolean;
   background_status?: BackgroundStatus;
 }

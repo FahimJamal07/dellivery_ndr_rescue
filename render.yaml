@@ -11,6 +11,10 @@ services:
         value: 8000
       - key: EVAL_HOOKS_ENABLED
         value: "true"
+      - key: TMS_MAX_RETRIES
+        value: "5"
+      - key: OUTBOX_RETRY_INTERVAL_SECONDS
+        value: "30"
       - key: DATABASE_URL
         sync: false # Set to Supabase / Neon PostgreSQL URL (postgresql+asyncpg://...)
       - key: GEMINI_API_KEY

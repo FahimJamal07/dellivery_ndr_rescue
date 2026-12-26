@@ -17,10 +17,16 @@ from sqlalchemy import desc, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.agent import DEFAULT_ALLOWED_ACTIONS, NDRRescueOrchestrator, get_brand_config
+from app.agent import (
+    DEFAULT_ALLOWED_ACTIONS,
+    NDRRescueOrchestrator,
+    get_brand_config,
+    replay_failed_writebacks,
+)
 from app.config import get_settings
 from app.db import AsyncSessionLocal, get_session, init_db
 from app.llm import get_llm_service
+from app.local_demo import build_local_demo_ndr, is_local_demo_conv
 from app.models import (
     BrandConfig,
     Conversation,
@@ -187,25 +193,49 @@ async def _background_poller(interval_seconds: int) -> None:
             logger.warning("Background TMS poll cycle failed: %s", exc)
 
 
+async def _background_outbox_replayer(interval_seconds: int) -> None:
+    """Periodically replay transient FAILED/PENDING TMS writebacks using identical Idempotency-Keys."""
+    logger.info("Background outbox replayer started (interval=%ss)", interval_seconds)
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            async with AsyncSessionLocal() as session:
+                res = await replay_failed_writebacks(session, get_tms_client(), limit=20)
+                if res["committed"] or res["reconciled"]:
+                    await session.commit()
+                    logger.info("Outbox replay cycle: %s", res)
+                else:
+                    await session.rollback()
+        except Exception as exc:
+            logger.warning("Background outbox replay failed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     _install_pii_log_filters()
     await init_db()
-    poll_interval = get_settings().auto_poll_interval_seconds
+    s = get_settings()
+    poll_interval = s.auto_poll_interval_seconds
+    replay_interval = s.outbox_retry_interval_seconds
     poller_task: Optional[asyncio.Task[None]] = None
+    replay_task: Optional[asyncio.Task[None]] = None
     if poll_interval > 0:
         poller_task = asyncio.create_task(_background_poller(poll_interval))
+    if replay_interval > 0:
+        replay_task = asyncio.create_task(_background_outbox_replayer(replay_interval))
     logger.info(
-        "Database initialized (env=%s, eval_hooks=%s, auto_poll=%ss)",
+        "Database initialized (env=%s, eval_hooks=%s, auto_poll=%ss, outbox_retry=%ss)",
         settings.app_env,
         settings.eval_hooks_enabled,
         poll_interval,
+        replay_interval,
     )
     yield
-    if poller_task is not None:
-        poller_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await poller_task
+    for task in (poller_task, replay_task):
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
     await get_tms_client().aclose()
     await get_llm_service().aclose()
 
@@ -251,6 +281,7 @@ def _serialize_summary(c: Conversation) -> dict[str, Any]:
         "reminder_count": c.reminder_count,
         "human_takeover": c.human_takeover,
         "is_eval": c.is_eval,
+        "is_local_demo": is_local_demo_conv(c),
         "total_cost_inr": round(c.total_cost_inr or 0.0, 6),
         "created_at": c.created_at,
         "updated_at": c.updated_at,
@@ -345,6 +376,8 @@ async def config_status() -> dict[str, Any]:
         "tms_rpm_limit": s.tms_rpm_limit,
         "database_dialect": "postgresql" if "postgres" in s.async_database_url else "sqlite",
         "auto_poll_interval_seconds": s.auto_poll_interval_seconds,
+        "outbox_retry_interval_seconds": s.outbox_retry_interval_seconds,
+        "allow_local_demo_fallback": s.allow_local_demo_fallback,
         "background_status": {
             "uptime_seconds": uptime_s,
             "sync_in_progress": _runtime_state["sync_in_progress"],
@@ -424,7 +457,34 @@ async def simulator_start(
     session: AsyncSession = Depends(get_session),
     orch: NDRRescueOrchestrator = Depends(get_orchestrator),
 ) -> dict[str, Any]:
-    api_key = (body.tms_api_key or get_settings().default_tms_api_key).strip()
+    settings_now = get_settings()
+    if body.local_demo:
+        if not settings_now.allow_local_demo_fallback:
+            raise HTTPException(status_code=403, detail="Offline local demo mode is disabled")
+        ndr = build_local_demo_ndr(
+            reason_code=body.reason_code,
+            language=body.language,
+            customer_name=body.customer_name,
+        )
+        conv, replies = await orch.start_conversation(
+            session,
+            awb=ndr["awb"],
+            tms_api_key="",
+            is_eval=False,
+            ndr_snapshot=ndr,
+            local_demo=True,
+        )
+        await session.commit()
+        return {
+            "conversation_id": conv.id,
+            "awb": conv.awb,
+            "reason_code": conv.reason_code,
+            "brand": conv.brand,
+            "is_local_demo": True,
+            "messages": [{"text": t} for t in replies],
+        }
+
+    api_key = (body.tms_api_key or settings_now.default_tms_api_key).strip()
     if not api_key:
         raise HTTPException(status_code=400, detail="Provide tms_api_key or set DEFAULT_TMS_API_KEY")
 
@@ -452,6 +512,7 @@ async def simulator_start(
         "awb": conv.awb,
         "reason_code": conv.reason_code,
         "brand": conv.brand,
+        "is_local_demo": False,
         "messages": [{"text": t} for t in replies],
     }
 
@@ -751,6 +812,17 @@ async def sweep_reminders(
         "skipped_within_sla": skipped_within_sla,
         "sla_seconds": cutoff_seconds,
     }
+
+
+@app.post("/api/ops/retry-failed-writebacks")
+async def retry_failed_writebacks(
+    limit: int = Query(default=20, ge=1, le=100),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, int]:
+    """Replay transient FAILED/PENDING writeback ledger entries safely with identical Idempotency-Keys."""
+    res = await replay_failed_writebacks(session, get_tms_client(), limit=limit)
+    await session.commit()
+    return res
 
 
 @app.get("/api/metrics")

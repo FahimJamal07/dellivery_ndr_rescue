@@ -225,6 +225,26 @@ export function OpsConsole({
     }
   };
 
+  const handleRetryWrites = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api.retryFailedWritebacks();
+      setNotice({
+        msg:
+          res.checked === 0
+            ? 'No failed or pending TMS write-backs to replay.'
+            : `Outbox replay: ${res.committed} committed, ${res.reconciled} reconciled, ${res.still_failed} still failed, ${res.skipped_validation} validation-skipped (checked ${res.checked}).`,
+        error: res.still_failed > 0 && res.committed + res.reconciled === 0,
+      });
+      await refreshAll();
+    } catch (e) {
+      setNotice({ msg: e instanceof Error ? e.message : 'Retry failed', error: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleOpsSend = async () => {
     if (!detail || !opsText.trim()) return;
     setBusy(true);
@@ -479,6 +499,15 @@ export function OpsConsole({
               <Clock size={12} />
               Run Reminder Sweep
             </button>
+            <button
+              className="btn btn-sm btn-amber"
+              disabled={busy}
+              onClick={handleRetryWrites}
+              title="Safely replay transient FAILED/PENDING writebacks with identical Idempotency-Keys"
+            >
+              <RefreshCw size={12} />
+              Retry Failed Writes
+            </button>
           </div>
         </div>
       )}
@@ -577,6 +606,7 @@ export function OpsConsole({
                   <div className="queue-meta">
                     <span>{labelReason(c.reason_code)}</span>
                     {c.outcome_action && <span className="tag-inline emerald">{labelAction(c.outcome_action)}</span>}
+                    {c.is_local_demo && <span className="tag-inline amber">Local</span>}
                     {c.human_takeover && <span className="tag-inline amber">Ops</span>}
                   </div>
                 </button>
@@ -767,7 +797,9 @@ export function OpsConsole({
                     {detail.opted_out
                       ? 'Customer opted out (STOP) — outbound messaging is legally blocked.'
                       : detail.state === 'RESOLVED'
-                        ? `Resolved (${labelAction(detail.outcome_action || '')}) and committed synchronously to TMS.`
+                        ? detail.is_local_demo
+                          ? `Resolved (${labelAction(detail.outcome_action || '')}) locally — simulated TMS, no live write-back.`
+                          : `Resolved (${labelAction(detail.outcome_action || '')}) and committed synchronously to TMS.`
                         : 'Conversation closed politely — no TMS write-back.'}
                   </span>
                 </div>
@@ -811,7 +843,14 @@ export function OpsConsole({
         <section className="panel" aria-label="Shipment timeline and ledger">
           <div className="panel-head">
             <span>Timeline &amp; Ledger</span>
-            {detail && <span className="tl-time">{detail.timeline_events.length} events</span>}
+            <div className="btn-row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+              {detail?.is_local_demo && (
+                <span className="badge amber" title="Simulated from pilot_pack; no live TMS write-back">
+                  Simulated TMS
+                </span>
+              )}
+              {detail && <span className="tl-time">{detail.timeline_events.length} events</span>}
+            </div>
           </div>
           {!detail ? (
             <div className="empty-state">Select a shipment to inspect events and write-back proof.</div>
@@ -823,13 +862,37 @@ export function OpsConsole({
                   {detail.writeback_ledger.map((l) => (
                     <div
                       key={l.idempotency_key}
-                      className={`ledger-card ${l.reconciled ? 'reconciled' : l.status !== 'COMMITTED' ? 'failed' : ''}`}
+                      className={`ledger-card ${
+                        detail.is_local_demo
+                          ? 'simulated'
+                          : l.reconciled
+                            ? 'reconciled'
+                            : l.status !== 'COMMITTED'
+                              ? 'failed'
+                              : ''
+                      }`}
                     >
                       <div className="queue-top">
                         <strong>{labelAction(l.action)}</strong>
                         <span className="status-chip">
-                          <span className={`dot ${l.reconciled ? 'indigo' : l.status === 'COMMITTED' ? 'emerald' : 'rose'}`} />
-                          {l.reconciled ? 'Reconciled' : l.status === 'COMMITTED' ? 'Committed' : l.status}
+                          <span
+                            className={`dot ${
+                              detail.is_local_demo
+                                ? 'amber'
+                                : l.reconciled
+                                  ? 'indigo'
+                                  : l.status === 'COMMITTED'
+                                    ? 'emerald'
+                                    : 'rose'
+                            }`}
+                          />
+                          {detail.is_local_demo
+                            ? 'Simulated'
+                            : l.reconciled
+                              ? 'Reconciled'
+                              : l.status === 'COMMITTED'
+                                ? 'Committed'
+                                : l.status}
                         </span>
                       </div>
                       <div className="tl-time" style={{ marginTop: 3 }}>

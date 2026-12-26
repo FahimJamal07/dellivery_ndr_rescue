@@ -2630,6 +2630,12 @@ textarea {
   border-left-color: var(--flow-rose-dot);
 }
 
+.ledger-card.simulated {
+  background: var(--flow-amber-soft);
+  border-color: var(--flow-amber-border);
+  border-left-color: var(--flow-amber-dot);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wa-typing-dot,
   .trace-stage.is-running .stage-node,

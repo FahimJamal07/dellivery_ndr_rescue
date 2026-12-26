@@ -61,6 +61,9 @@ const EVENT_LABELS: Record<string, string> = {
   HUMAN_TAKEOVER_OFF: 'Returned to AI',
   HUMAN_OPS_REPLY: 'Manual desk reply',
   CUSTOMER_MSG_HUMAN_QUEUE: 'Reply queued for human',
+  LOCAL_DEMO_MODE: 'Local demo mode',
+  SHIPMENT_FETCH_DEGRADED: 'Degraded shipment fetch',
+  NDR_FETCH_DEGRADED: 'Degraded NDR fetch',
 };
 
 export function labelState(state: string): string {
@@ -106,6 +109,9 @@ const EVENT_TONES: Record<string, FlowTone> = {
   HUMAN_TAKEOVER_OFF: 'teal',
   HUMAN_OPS_REPLY: 'amber',
   CUSTOMER_MSG_HUMAN_QUEUE: 'amber',
+  LOCAL_DEMO_MODE: 'amber',
+  SHIPMENT_FETCH_DEGRADED: 'amber',
+  NDR_FETCH_DEGRADED: 'amber',
   // Safety Blocks & Failures (Rose)
   NO_PROMISE_ENFORCED: 'rose',
   GUARDRAIL_TRIGGERED: 'rose',

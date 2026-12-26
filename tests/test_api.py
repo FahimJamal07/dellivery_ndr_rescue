@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app import main as main_mod
 from app.agent import NDRRescueOrchestrator
+from app.dates import valid_reattempt_dates
 from app.db import build_engine, get_session, init_db
 from app.tms_client import TMSClient
 from tests.test_agent_e2e import MockTMS
@@ -40,8 +41,9 @@ async def test_eval_hooks_and_ops_api_end_to_end():
             conv_id = data["conversation_id"]
             assert len(data["messages"]) == 1
 
-            # 3. Eval hook turn 1 (propose) + turn 2 (confirm -> sync TMS write-back!)
-            t1 = await ac.post(f"/api/eval/conversations/{conv_id}/messages", json={"text": "Tomorrow evening works"})
+            # 3. Eval hook turn 1 (propose using next non-Sunday IST date) + turn 2 (confirm -> sync TMS write-back!)
+            next_valid_iso = next(d.isoformat() for d in valid_reattempt_dates() if d != valid_reattempt_dates()[0])
+            t1 = await ac.post(f"/api/eval/conversations/{conv_id}/messages", json={"text": f"Deliver on {next_valid_iso} evening works"})
             assert t1.status_code == 200
             assert mock.shipments["DLV1"]["status"] == "NDR"
 

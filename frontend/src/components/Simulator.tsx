@@ -191,10 +191,15 @@ export function Simulator({
   const optedOut = Boolean(detail?.opted_out);
   const isTerminalLocked = currentState === 'RESOLVED' || currentState === 'CLOSED_POLITE';
 
-  const startNdr = async (overrideReason?: string, overrideLang?: string, scenarioId?: string) => {
-    if (!defaultTmsConfigured && !tmsKey.trim()) {
+  const startNdr = async (
+    overrideReason?: string,
+    overrideLang?: string,
+    scenarioId?: string,
+    localDemo = false,
+  ) => {
+    if (!localDemo && !defaultTmsConfigured && !tmsKey.trim()) {
       setShowSetup(true);
-      setError('Enter your TMS sandbox API key below to create a live shipment.');
+      setError('Enter your TMS sandbox API key below to create a live shipment, or use Offline Demo.');
       return;
     }
     const rCode = overrideReason ?? reasonCode;
@@ -208,10 +213,11 @@ export function Simulator({
     setShowTraps(false);
     try {
       const res = await api.simStart({
-        tms_api_key: tmsKey.trim() || undefined,
+        tms_api_key: localDemo ? undefined : tmsKey.trim() || undefined,
         reason_code: rCode,
         language: lang || undefined,
         customer_name: customerName.trim() || 'Asha Rao',
+        local_demo: localDemo,
       });
       localStorage.setItem(STORAGE_CONV_KEY, res.conversation_id);
       setConvId(res.conversation_id);
@@ -376,6 +382,9 @@ export function Simulator({
 
   const stage5Info: { status: StageStatus; tone: FlowTone; pill: string } = useMemo(() => {
     if (latestWriteback) {
+      if (detail?.is_local_demo) {
+        return { status: 'warn', tone: 'amber', pill: 'Simulated' };
+      }
       if (latestWriteback.reconciled) {
         return { status: 'done', tone: 'indigo', pill: 'Reconciled' };
       }
@@ -390,8 +399,11 @@ export function Simulator({
     if (currentState === 'AWAITING_CONFIRMATION') {
       return { status: 'active', tone: 'teal', pill: 'Ready' };
     }
+    if (detail?.is_local_demo) {
+      return { status: 'armed', tone: 'amber', pill: 'Simulated' };
+    }
     return { status: 'armed', tone: 'emerald', pill: 'Idle' };
-  }, [currentState, latestWriteback, writebackFailed]);
+  }, [currentState, detail?.is_local_demo, latestWriteback, writebackFailed]);
 
   const isRailLit = (s: StageStatus) =>
     s === 'done' || s === 'warn' || s === 'blocked' || s === 'active' || s === 'running';
@@ -414,6 +426,11 @@ export function Simulator({
           ))}
         </div>
         <div className="btn-row">
+          {detail?.is_local_demo && (
+            <span className="badge amber" title="Using pilot_pack sample data — no live TMS write-backs">
+              Offline Demo · No Live TMS
+            </span>
+          )}
           <button
             className="btn btn-sm"
             onClick={() => setShowSetup((v) => !v)}
@@ -491,18 +508,42 @@ export function Simulator({
               onChange={(e) => setCustomerName(e.target.value)}
             />
           </div>
-          <button
-            className="btn btn-primary"
-            style={{ alignSelf: 'end', whiteSpace: 'nowrap' }}
-            disabled={busy}
-            onClick={() => startNdr()}
-          >
-            Start Custom NDR
-          </button>
+          <div className="btn-row" style={{ alignSelf: 'end', flexWrap: 'nowrap' }}>
+            <button
+              className="btn btn-primary"
+              style={{ whiteSpace: 'nowrap' }}
+              disabled={busy}
+              onClick={() => startNdr()}
+            >
+              Start Custom NDR
+            </button>
+            <button
+              className="btn btn-amber"
+              style={{ whiteSpace: 'nowrap' }}
+              disabled={busy}
+              title="Run offline using pilot_pack ndr_events.jsonl (no live TMS writes)"
+              onClick={() => startNdr(undefined, undefined, undefined, true)}
+            >
+              Offline Demo
+            </button>
+          </div>
         </div>
       )}
 
-      {error && <div className="toast error">{error}</div>}
+      {error && (
+        <div className="toast error">
+          <span>{error}</span>
+          {(error.includes('TMS') || error.includes('500') || error.includes('502')) && (
+            <button
+              className="btn btn-sm btn-amber"
+              disabled={busy}
+              onClick={() => startNdr(reasonCode, language, activeScenario, true)}
+            >
+              Try Offline Demo
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Main split: Modern WhatsApp Web + Option A Connected Flow Trace */}
       <div className="demo-split">
@@ -581,7 +622,10 @@ export function Simulator({
 
             {currentState === 'RESOLVED' && (
               <div className="wa-system-pill ok">
-                Outcome <strong>{labelAction(detail?.outcome_action || '')}</strong> saved synchronously to TMS.
+                Outcome <strong>{labelAction(detail?.outcome_action || '')}</strong>{' '}
+                {detail?.is_local_demo
+                  ? 'saved locally (simulated TMS — no live write-back).'
+                  : 'saved synchronously to TMS.'}
                 {detail?.payment_link ? ` Payment link: ${detail.payment_link}` : ''}
               </div>
             )}
@@ -767,9 +811,16 @@ export function Simulator({
               <div className="trace-shipment">
                 <div className="queue-top">
                   <strong>{detail.brand} · {detail.awb}</strong>
-                  <span className="status-chip tabular">
-                    ₹{(detail.total_cost_inr || 0).toFixed(4)} · {(detail.total_tokens_in || 0) + (detail.total_tokens_out || 0)} tok
-                  </span>
+                  <div className="btn-row" style={{ gap: 4, flexWrap: 'nowrap' }}>
+                    {detail.is_local_demo && (
+                      <span className="badge amber" title="Simulated from pilot_pack; no live TMS write-back">
+                        Simulated TMS
+                      </span>
+                    )}
+                    <span className="status-chip tabular">
+                      ₹{(detail.total_cost_inr || 0).toFixed(4)} · {(detail.total_tokens_in || 0) + (detail.total_tokens_out || 0)} tok
+                    </span>
+                  </div>
                 </div>
                 <div className="trace-sub" style={{ marginTop: 2 }}>
                   {labelReason(detail.reason_code)} · ₹{detail.cod_amount} COD · Attempt #{detail.attempt_no}
@@ -914,8 +965,18 @@ export function Simulator({
                         <>
                           <div className="btn-row" style={{ marginTop: 2 }}>
                             <span className="status-chip">
-                              <span className={`dot ${latestWriteback.reconciled ? 'indigo' : latestWriteback.status === 'COMMITTED' ? 'emerald' : 'rose'}`} />
-                              {labelAction(latestWriteback.action)} · {latestWriteback.status}
+                              <span
+                                className={`dot ${
+                                  detail.is_local_demo
+                                    ? 'amber'
+                                    : latestWriteback.reconciled
+                                      ? 'indigo'
+                                      : latestWriteback.status === 'COMMITTED'
+                                        ? 'emerald'
+                                        : 'rose'
+                                }`}
+                              />
+                              {labelAction(latestWriteback.action)} · {detail.is_local_demo ? 'SIMULATED' : latestWriteback.status}
                             </span>
                             <button
                               className="xray-toggle"

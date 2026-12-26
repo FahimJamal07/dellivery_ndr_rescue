@@ -71,6 +71,8 @@
 | Ops Console (unified WhatsApp Web + Event History rail) | [frontend/src/components/OpsConsole.tsx](../frontend/src/components/OpsConsole.tsx) |
 | Dynamic context-aware quick-reply engine (IST Sunday-safe) | [frontend/src/suggestions.ts](../frontend/src/suggestions.ts) |
 | Shared labels & Option A Semantic Flow event tones | [frontend/src/format.ts](../frontend/src/format.ts) |
+| Isolated offline demo fallback (simulator-only, never eval) | [app/local_demo.py](../app/local_demo.py) |
+| Outage resilience, replay & isolation tests | [tests/test_resilience_outage.py](../tests/test_resilience_outage.py) |
 
 ---
 

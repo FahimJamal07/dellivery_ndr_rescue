@@ -62,6 +62,16 @@ export const api = {
       `/api/ops/sweep-reminders${minIdleSeconds != null ? `?min_idle_seconds=${minIdleSeconds}` : ''}`,
       { method: 'POST' }
     ),
+  retryFailedWritebacks: () =>
+    req<{
+      checked: number;
+      committed: number;
+      reconciled: number;
+      still_failed: number;
+      skipped_validation: number;
+      skipped_local_demo: number;
+      skipped_key_error: number;
+    }>('/api/ops/retry-failed-writebacks', { method: 'POST' }),
   syncTms: (body: { tms_api_key?: string; max_pages?: number; per_page?: number }) =>
     req<{ fetched: number; created: number; skipped_existing: number }>('/api/tms/sync', {
       method: 'POST',
@@ -72,8 +82,9 @@ export const api = {
     reason_code: string;
     language?: string;
     customer_name: string;
+    local_demo?: boolean;
   }) =>
-    req<{ conversation_id: string; awb: string; brand: string; reason_code: string; messages: { text: string }[] }>(
+    req<{ conversation_id: string; awb: string; brand: string; reason_code: string; is_local_demo?: boolean; messages: { text: string }[] }>(
       '/api/simulator/start',
       { method: 'POST', body: JSON.stringify(body) }
     ),
