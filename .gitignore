@@ -39,5 +39,6 @@ data/dellivery_pack_v1.1.zip
 data/tms_docs.html
 data/tms_openapi.json
 docs/Hackathon Strategy Brief.pdf
+docs/walkthrough.md
 eval/last_run_*.json
 .neon
