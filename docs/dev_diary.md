@@ -1,6 +1,6 @@
-# 3-Day Build Diary — Dellivery NDR Rescue
+# Build Diary — Dellivery NDR Rescue
 
-Just writing down how the last few days went while everything is still fresh — what I looked at first, what broke, what actually worked, and how I ended up getting this live.
+My personal notes on what I noticed, what broke, and why I built it this way.
 
 ---
 
