@@ -58,6 +58,10 @@ flowchart LR
     - Env defaults (`DEFAULT_OPS_CONTACT`, `REMINDER_AFTER_SECONDS`, `MAX_REMINDERS`, `OPS_DESK_NAME`) seed a singleton `app_settings` table editable live from **Brand Policy & Defaults** via `GET /api/settings` and `PUT /api/settings`.
     - Updating `default_ops_contact` with `propagate_default_contact=true` updates brands still using the previous default while leaving explicitly customized brands untouched.
     - Supports arbitrary free-text brand overrides (datalist seeded from `known_brands` returned by `GET /api/brands`), `DELETE /api/brands/{brand}` to revert an override to global defaults, dynamic `ops_desk_name` / `max_reminders` across handoffs & UI, and spaced phone numbers in support contacts (URLs, HTML, and control chars remain blocked). `allow_discounts` stays hard-locked to `false`.
+12. **Scrollable WhatsApp Threads, `Active` Queue Filter & Address Backfill:**
+    - Both **Live Demo** and **Ops Console** lock their flex height to the viewport (bounded heights on `< 980px`/`< 1120px`), contain thin scrollable chat panes with container-scoped auto-scroll and a floating **`↓` jump-to-latest** button when scrolled up (respecting reading position during Ops auto-refresh).
+    - **Ops Console** adds an **`Active`** filter pill (`GET /api/conversations?state=ACTIVE`) grouping `AWAITING_REPLY`, `COLLECTING_DETAILS`, `AWAITING_CONFIRMATION`, and `REMINDED` while keeping **`All`** (including resolved proof) as default.
+    - When live Gemini returns `address_update` with a missing `line1`, `landmark`, or `pincode` (e.g., gluing `"near ..."` into `line1`), `app/agent.py` backfills the missed fields via `_extract_address_fields()` and cleans duplicated landmark suffixes from `line1`.
 
 ### Security & Compliance Controls
 - **Path Traversal & Static Serving:** `serve_spa` resolves paths against `_DIST_ROOT` and enforces `candidate.is_relative_to(_DIST_ROOT)`.
@@ -113,7 +117,7 @@ python -m venv .venv
 pip install -r requirements.txt
 copy .env.example .env      # fill GEMINI_API_KEY, DEFAULT_TMS_API_KEY, KEY_ENCRYPTION_SECRET (and optional TMS_WEBHOOK_SECRET)
 
-# Run unit + fault-injection + E2E + security compliance tests (40 tests)
+# Run unit + fault-injection + E2E + security compliance tests (41 tests)
 pytest -v
 
 # Build frontend (served from FastAPI single origin)
