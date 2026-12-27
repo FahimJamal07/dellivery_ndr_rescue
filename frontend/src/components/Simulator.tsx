@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   BadgeCheck,
   Check,
   CheckCheck,
@@ -205,7 +206,9 @@ export function Simulator({
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const prevConvIdRef = useRef<string | null>(null);
   const pendingExternalSyncRef = useRef(false);
   const animRunRef = useRef(0);
   const animTimersRef = useRef<number[]>([]);
@@ -282,9 +285,29 @@ export function Simulator({
     }
   }, [isActive, convId, busy, detail, syncConversation]);
 
+  const handleChatScroll = useCallback(() => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowJumpLatest(dist > 120);
+  }, []);
+
+  const scrollChatToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+    setShowJumpLatest(false);
+  }, []);
+
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [detail?.messages.length, busy]);
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const currentId = detail?.id ?? null;
+    const switched = prevConvIdRef.current !== currentId;
+    prevConvIdRef.current = currentId;
+    el.scrollTo({ top: el.scrollHeight, behavior: switched ? 'auto' : 'smooth' });
+    setShowJumpLatest(false);
+  }, [detail?.id, detail?.messages.length, busy]);
 
   const currentState = detail?.state ?? 'IDLE';
   const optedOut = Boolean(detail?.opted_out);
@@ -738,7 +761,12 @@ export function Simulator({
           </button>
 
           {convId && (
-            <button className="btn btn-sm" onClick={resetChat} disabled={busy}>
+            <button
+              className="btn btn-sm"
+              onClick={resetChat}
+              disabled={busy}
+              title="Clears this chat view only — the saved conversation, ledger & metrics remain in Ops Console."
+            >
               <RotateCcw size={12} />
               Clear
             </button>
@@ -1053,7 +1081,8 @@ export function Simulator({
             ))}
           </div>
 
-          <div className="wa-canvas">
+          <div className="wa-chat-scroll-wrap">
+          <div className="wa-canvas" ref={chatScrollRef} onScroll={handleChatScroll}>
             <div className="wa-date-pill">Today</div>
             <div className="wa-encrypt-pill">
               <Lock size={11} />
@@ -1136,7 +1165,18 @@ export function Simulator({
                 </div>
               </div>
             )}
-            <div ref={chatEndRef} />
+          </div>
+          {showJumpLatest && (
+            <button
+              type="button"
+              className="wa-jump-latest"
+              aria-label="Scroll to latest messages"
+              title="Jump to latest"
+              onClick={() => scrollChatToBottom('smooth')}
+            >
+              <ArrowDown size={16} strokeWidth={2.2} />
+            </button>
+          )}
           </div>
 
           {convId && (suggestions.chips.length > 0 || suggestions.trapChips.length > 0) && (

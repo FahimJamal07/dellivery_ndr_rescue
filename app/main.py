@@ -706,7 +706,14 @@ async def list_conversations(
 ) -> dict[str, Any]:
     stmt = select(Conversation).order_by(desc(Conversation.updated_at)).limit(limit)
     if state:
-        stmt = stmt.where(Conversation.state == state)
+        if state.upper() == "ACTIVE":
+            stmt = stmt.where(
+                Conversation.state.in_(
+                    ["AWAITING_REPLY", "COLLECTING_DETAILS", "AWAITING_CONFIRMATION", "REMINDED"]
+                )
+            )
+        else:
+            stmt = stmt.where(Conversation.state == state)
     if brand:
         stmt = stmt.where(Conversation.brand == brand)
     if reason_code:

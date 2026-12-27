@@ -12,7 +12,7 @@ from app import templates
 from app.config import get_settings
 from app.dates import resolve_reattempt_date, today_ist
 from app.languages import detect_language
-from app.llm import LLMService, get_llm_service
+from app.llm import LLMService, _extract_address_fields, get_llm_service
 from app.local_demo import LOCAL_DEMO_MARKER, LocalDemoTMSClient, is_local_demo_conv
 from app.models import (
     AppSettings,
@@ -553,8 +553,21 @@ class NDRRescueOrchestrator:
             return await self._handle_reattempt_intent(session, conv, dec.slots.day_offset, dec.slots.date, dec.slots.slot, meta, base_date=base_date)
 
         if dec.intent == "address_update":
+            line1_val = dec.slots.line1
+            landmark_val = dec.slots.landmark
+            pin_val = dec.slots.pincode
+            if not (line1_val and landmark_val and pin_val):
+                fb_line1, fb_landmark, fb_pin = _extract_address_fields(text)
+                if not landmark_val and fb_landmark:
+                    landmark_val = fb_landmark
+                    if line1_val and fb_landmark.lower() in line1_val.lower() and fb_line1:
+                        line1_val = fb_line1
+                if not line1_val and fb_line1:
+                    line1_val = fb_line1
+                if not pin_val and fb_pin:
+                    pin_val = fb_pin
             return await self._handle_address_intent(
-                session, conv, api_key, dec.slots.line1, dec.slots.landmark, dec.slots.pincode, meta
+                session, conv, api_key, line1_val, landmark_val, pin_val, meta
             )
 
         if dec.intent == "prepaid":

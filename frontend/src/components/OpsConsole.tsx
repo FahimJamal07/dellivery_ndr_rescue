@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
   Activity,
+  ArrowDown,
   BadgeCheck,
   BarChart3,
   Bell,
@@ -87,6 +88,11 @@ export function OpsConsole({
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<{ msg: string; error?: boolean } | null>(null);
+  const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const prevDetailIdRef = useRef<string | null>(null);
+  const prevMsgCountRef = useRef<number>(0);
+  const nearBottomRef = useRef(true);
 
   const [filters, setFilters] = useState({
     q: '',
@@ -261,12 +267,54 @@ export function OpsConsole({
     }
   };
 
+  const handleChatScroll = useCallback(() => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = dist <= 120;
+    nearBottomRef.current = nearBottom;
+    setShowJumpLatest(!nearBottom);
+  }, []);
+
+  const scrollChatToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+    nearBottomRef.current = true;
+    setShowJumpLatest(false);
+  }, []);
+
+  useEffect(() => {
+    const el = chatScrollRef.current;
+    if (!el || !detail) return;
+    const switched = prevDetailIdRef.current !== detail.id;
+    const newMsg = detail.messages.length > prevMsgCountRef.current;
+    prevDetailIdRef.current = detail.id;
+    prevMsgCountRef.current = detail.messages.length;
+    if (switched) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'auto' });
+      nearBottomRef.current = true;
+      setShowJumpLatest(false);
+    } else if (newMsg && nearBottomRef.current) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      setShowJumpLatest(false);
+    } else if (newMsg) {
+      setShowJumpLatest(true);
+    }
+  }, [detail]);
+
   const byState = metrics?.by_state ?? {};
   const waitingCount = (byState.AWAITING_REPLY ?? 0) + (byState.COLLECTING_DETAILS ?? 0);
+  const activePillCount =
+    (byState.AWAITING_REPLY ?? 0) +
+    (byState.COLLECTING_DETAILS ?? 0) +
+    (byState.AWAITING_CONFIRMATION ?? 0) +
+    (byState.REMINDED ?? 0);
 
   const pipelineTabs = useMemo(
     () => [
       { id: 'all', label: 'All', count: metrics?.contacted ?? 0 },
+      { id: 'ACTIVE', label: 'Active', count: activePillCount },
       { id: 'AWAITING_REPLY', label: 'Waiting', count: byState.AWAITING_REPLY ?? 0 },
       { id: 'COLLECTING_DETAILS', label: 'Collecting', count: byState.COLLECTING_DETAILS ?? 0 },
       { id: 'AWAITING_CONFIRMATION', label: 'Confirming', count: byState.AWAITING_CONFIRMATION ?? 0 },
@@ -276,7 +324,7 @@ export function OpsConsole({
       { id: 'HANDED_TO_OPS', label: 'Ops Queue', count: metrics?.handed_to_ops ?? 0 },
       { id: 'OPTED_OUT', label: 'Opted Out', count: metrics?.opted_out ?? 0 },
     ],
-    [byState, metrics]
+    [activePillCount, byState, metrics]
   );
 
   const isDetailTerminal =
@@ -618,7 +666,7 @@ export function OpsConsole({
         </section>
 
         {/* CENTER: Modern WhatsApp Web Conversation */}
-        <section className="panel" aria-label="Conversation view">
+        <section className="panel ops-chat-panel" aria-label="Conversation view">
           <div className="panel-head chat-head-row ops-wa-head">
             <div className="chat-head-info">
               {detail ? (
@@ -673,7 +721,12 @@ export function OpsConsole({
             <div className="empty-state">Select a shipment from the queue to inspect its thread.</div>
           ) : (
             <>
-              <div className="chat-scroll wa-subtle-bg ops-chat-scroll">
+              <div className="wa-chat-scroll-wrap">
+              <div
+                className="chat-scroll wa-subtle-bg ops-chat-scroll"
+                ref={chatScrollRef}
+                onScroll={handleChatScroll}
+              >
                 <div className="wa-date-pill">Today</div>
                 <div className="wa-encrypt-pill">
                   <Lock size={11} />
@@ -790,6 +843,18 @@ export function OpsConsole({
                     </div>
                   );
                 })}
+              </div>
+              {showJumpLatest && (
+                <button
+                  type="button"
+                  className="wa-jump-latest"
+                  aria-label="Scroll to latest messages"
+                  title="Jump to latest"
+                  onClick={() => scrollChatToBottom('smooth')}
+                >
+                  <ArrowDown size={16} strokeWidth={2.2} />
+                </button>
+              )}
               </div>
 
               {isDetailTerminal ? (

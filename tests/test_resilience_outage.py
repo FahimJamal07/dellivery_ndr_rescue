@@ -155,7 +155,12 @@ async def test_local_demo_is_isolated_from_eval_hooks():
         max_retries=0,
         backoff_base=0.01,
     )
-    llm = LLMService()
+    class _FallbackOnlyLLM(LLMService):
+        async def decide(self, **kwargs):
+            kwargs["force_fallback"] = True
+            return await super().decide(**kwargs)
+
+    llm = _FallbackOnlyLLM()
     orch = NDRRescueOrchestrator(tms_client=tms, llm_service=llm)
 
     async def override_session():
@@ -196,5 +201,71 @@ async def test_local_demo_is_isolated_from_eval_hooks():
     finally:
         main_mod.app.dependency_overrides.clear()
         await tms.aclose()
+        await llm.aclose()
+        await eng.dispose()
+
+
+@pytest.mark.asyncio
+async def test_address_update_backfills_landmark_when_llm_omits_it():
+    from app.llm import LLMResult
+    from app.schemas import ExtractedSlots, LLMDecision
+
+    class _DropsLandmarkLLM(LLMService):
+        async def decide(self, **_kwargs):
+            return LLMResult(
+                decision=LLMDecision(
+                    language="en",
+                    intent="address_update",
+                    slots=ExtractedSlots(
+                        line1="Flat 302, Shanti Apartments, near SBI ATM",
+                        landmark=None,
+                        pincode="400021",
+                    ),
+                    confidence=0.9,
+                ),
+                provider="gemini",
+                model="mock-drops-landmark",
+                tokens_in=0,
+                tokens_out=0,
+                cost_inr=0.0,
+                latency_ms=1,
+                masked_prompt_json={},
+            )
+
+    eng = build_engine("sqlite+aiosqlite:///:memory:")
+    await init_db(eng)
+    sm = async_sessionmaker(eng, expire_on_commit=False)
+    llm = _DropsLandmarkLLM()
+    orch = NDRRescueOrchestrator(llm_service=llm)
+
+    try:
+        async with sm() as s:
+            conv, _ = await orch.start_conversation(
+                s,
+                awb="DLV_DEMO_LM",
+                tms_api_key="",
+                is_eval=False,
+                ndr_snapshot={
+                    "awb": "DLV_DEMO_LM",
+                    "brand": "Wakefit",
+                    "reason_code": "ADDRESS_ISSUE",
+                    "attempt_no": 1,
+                    "cod_amount": 999,
+                    "items": [{"name": "Pillow", "qty": 1}],
+                    "customer": {"name": "Asha Rao", "phone": "9876543210", "city": "Mumbai", "pincode": "400021"},
+                },
+                local_demo=True,
+            )
+            await orch.handle_customer_message(
+                s,
+                conv=conv,
+                text="Flat 302, Shanti Apartments, near SBI ATM, pincode 400021",
+            )
+            assert conv.state == "AWAITING_CONFIRMATION"
+            payload = conv.pending_proposal["payload"]
+            assert payload["landmark"] == "SBI ATM"
+            assert payload["line1"] == "Flat 302, Shanti Apartments"
+            assert payload["pincode"] == "400021"
+    finally:
         await llm.aclose()
         await eng.dispose()

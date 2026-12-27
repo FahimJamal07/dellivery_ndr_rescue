@@ -87,7 +87,16 @@ async def test_eval_hooks_and_ops_api_end_to_end():
             sw2 = await ac.post("/api/ops/sweep-reminders?min_idle_seconds=0")
             assert sw2.status_code == 200 and sw2.json()["handed_to_ops"] == 1
 
-            # 8. Metrics include by_brand breakdown & config status exposes active_in_flight
+            # 8. Active state group filter includes open threads and excludes RESOLVED/HANDED_TO_OPS
+            active_list = await ac.get("/api/conversations?state=ACTIVE")
+            assert active_list.status_code == 200 and active_list.json()["count"] == 0
+            cr3 = await ac.post("/api/eval/conversations", json={"awb": "DLV2", "tms_api_key": "k-eval"})
+            assert cr3.status_code == 200
+            active_list2 = await ac.get("/api/conversations?state=ACTIVE")
+            assert active_list2.status_code == 200 and active_list2.json()["count"] == 1
+            assert active_list2.json()["items"][0]["id"] == cr3.json()["conversation_id"]
+
+            # 9. Metrics include by_brand breakdown & config status exposes active_in_flight
             assert "boAt" in mj["by_brand"]
             cfg = await ac.get("/api/config/status")
             assert cfg.status_code == 200 and cfg.json()["background_status"]["active_in_flight"] == 0
