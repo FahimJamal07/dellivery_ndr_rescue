@@ -357,6 +357,132 @@ def post_resolve_ack(lang: str, awb: str) -> str:
     )
 
 
+def post_resolve_support_contact(lang: str, awb: str, ops_contact: str) -> str:
+    return _pick(
+        {
+            "en": f"Your update for order {awb} is already confirmed and saved (no duplicate changes were made). For any further changes or questions, please contact our customer service team at {ops_contact}.",
+            "hinglish": f"Order {awb} ka update pehle hi confirm aur save ho chuka hai (koi duplicate change nahi hua). Kisi aur badlaav ya madad ke liye kripya customer service team se {ops_contact} par sampark karein.",
+            "hi": f"ऑर्डर {awb} का अपडेट पहले ही पुष्टि होकर सहेजा जा चुका है (कोई डुप्लिकेट बदलाव नहीं हुआ)। किसी भी आगे के बदलाव या सहायता के लिए कृपया हमारी ग्राहक सेवा टीम से {ops_contact} पर संपर्क करें।",
+            "ta": f"ஆர்டர் {awb}-க்கான புதுப்பிப்பு ஏற்கனவே உறுதிப்படுத்தப்பட்டு சேமிக்கப்பட்டுள்ளது (இரட்டை மாற்றம் எதுவும் செய்யப்படவில்லை). மேலும் மாற்றங்கள் அல்லது உதவிக்கு எங்கள் வாடிக்கையாளர் சேவை குழுவை {ops_contact} மூலம் தொடர்பு கொள்ளவும்.",
+        },
+        lang,
+    )
+
+
+def post_resolve_outcome_summary(
+    lang: str,
+    awb: str,
+    action: Optional[str],
+    payload: Optional[dict],
+    payment_link: Optional[str],
+    ops_contact: str,
+) -> str:
+    p = payload or {}
+    if action == "reattempt":
+        dh = format_date_human(str(p.get("date") or "")) if p.get("date") else ""
+        sl = slot_label(str(p.get("slot") or ""), lang) if p.get("slot") else ""
+        when = f"{dh} ({sl})".strip()
+        return _pick(
+            {
+                "en": f"Yes, it's confirmed! Order {awb} is scheduled for re-attempt on {when}. For any changes, please contact our customer service team at {ops_contact}.",
+                "hinglish": f"Haan, confirm hai! Order {awb} ka re-attempt {when} ke liye schedule ho chuka hai. Kisi badlaav ke liye customer service ({ops_contact}) se sampark karein.",
+                "hi": f"हाँ, पुष्टि हो गई है! ऑर्डर {awb} की दोबारा डिलीवरी {when} के लिए शेड्यूल है। किसी बदलाव के लिए ग्राहक सेवा ({ops_contact}) से संपर्क करें।",
+                "ta": f"ஆம், உறுதிப்படுத்தப்பட்டது! ஆர்டர் {awb}-க்கு {when} மீண்டும் டெலிவரி திட்டமிடப்பட்டுள்ளது. மாற்றங்களுக்கு வாடிக்கையாளர் சேவையை ({ops_contact}) தொடர்பு கொள்ளவும்.",
+            },
+            lang,
+        )
+    if action == "address_update":
+        line1 = str(p.get("line1") or "").strip()
+        landmark = str(p.get("landmark") or "").strip()
+        pincode = str(p.get("pincode") or "").strip()
+        addr_str = ", ".join(part for part in (line1, f"near {landmark}" if landmark else "", pincode) if part)
+        return _pick(
+            {
+                "en": f"Yes, it's saved! Order {awb} will be delivered to: {addr_str}. For any further edits, please contact our customer service team at {ops_contact}.",
+                "hinglish": f"Haan, save ho gaya hai! Order {awb} ka updated address hai: {addr_str}. Kisi aur badlaav ke liye customer service ({ops_contact}) se sampark karein.",
+                "hi": f"हाँ, सहेजा जा चुका है! ऑर्डर {awb} का अपडेटेड पता है: {addr_str}। आगे के बदलाव के लिए ग्राहक सेवा ({ops_contact}) से संपर्क करें।",
+                "ta": f"ஆம், சேமிக்கப்பட்டது! ஆர்டர் {awb}-க்கான புதுப்பிக்கப்பட்ட முகவரி: {addr_str}. மாற்றங்களுக்கு வாடிக்கையாளர் சேவையை ({ops_contact}) தொடர்பு கொள்ளவும்.",
+            },
+            lang,
+        )
+    if action == "prepaid":
+        return post_resolve_payment_link(lang, awb, payment_link, ops_contact)
+    if action == "rto":
+        return _pick(
+            {
+                "en": f"Yes, it's confirmed! Order {awb} is marked for cancellation and return to origin (RTO). If you need any help, please contact our customer service team at {ops_contact}.",
+                "hinglish": f"Haan, confirm hai! Order {awb} cancel aur return (RTO) ke liye mark ho chuka hai. Madad ke liye customer service ({ops_contact}) se sampark karein.",
+                "hi": f"हाँ, पुष्टि हो गई है! ऑर्डर {awb} रद्द और वापसी (RTO) के लिए चिह्नित है। सहायता के लिए ग्राहक सेवा ({ops_contact}) से संपर्क करें।",
+                "ta": f"ஆம், உறுதிப்படுத்தப்பட்டது! ஆர்டர் {awb} ரத்து மற்றும் திருப்பி அனுப்ப (RTO) குறிக்கப்பட்டுள்ளது. உதவிக்கு வாடிக்கையாளர் சேவையை ({ops_contact}) தொடர்பு கொள்ளவும்.",
+            },
+            lang,
+        )
+    return post_resolve_support_contact(lang, awb, ops_contact)
+
+
+def post_resolve_payment_link(
+    lang: str,
+    awb: str,
+    payment_link: Optional[str],
+    ops_contact: str,
+) -> str:
+    if payment_link:
+        return _pick(
+            {
+                "en": f"Yes, order {awb} is already switched to prepaid. Here is your saved payment link: {payment_link}. For help, contact our customer service team at {ops_contact}.",
+                "hinglish": f"Haan, order {awb} pehle hi prepaid pe switch ho chuka hai. Yeh raha payment link: {payment_link}. Madad ke liye customer service ({ops_contact}) se sampark karein.",
+                "hi": f"हाँ, ऑर्डर {awb} पहले ही प्रीपेड में बदल चुका है। यह आपका पेमेंट लिंक है: {payment_link}। सहायता के लिए ग्राहक सेवा ({ops_contact}) से संपर्क करें।",
+                "ta": f"ஆம், ஆர்டர் {awb} ஏற்கனவே ப்ரீபெய்டுக்கு மாற்றப்பட்டது. உங்கள் பணம் செலுத்தும் இணைப்பு: {payment_link}. உதவிக்கு வாடிக்கையாளர் சேவையை ({ops_contact}) தொடர்பு கொள்ளவும்.",
+            },
+            lang,
+        )
+    return _pick(
+        {
+            "en": f"Order {awb} is already marked as prepaid pending, but no link is attached yet. Please contact our customer service team at {ops_contact} for assistance.",
+            "hinglish": f"Order {awb} prepaid pending mark hai, lekin link abhi available nahi hai. Kripya customer service ({ops_contact}) se sampark karein.",
+            "hi": f"ऑर्डर {awb} प्रीपेड लंबित चिह्नित है, लेकिन लिंक अभी उपलब्ध नहीं है। कृपया ग्राहक सेवा ({ops_contact}) से संपर्क करें।",
+            "ta": f"ஆர்டர் {awb} ப்ரீபெய்ட் நிலுவையில் உள்ளது, ஆனால் இணைப்பு இன்னும் கிடைக்கவில்லை. உதவிக்கு வாடிக்கையாளர் சேவையை ({ops_contact}) தொடர்பு கொள்ளவும்.",
+        },
+        lang,
+    )
+
+
+def post_resolve_change_redirect(lang: str, awb: str, ops_contact: str) -> str:
+    return _pick(
+        {
+            "en": f"Your update for order {awb} is already confirmed and locked (no changes or duplicate writes were made). To modify or cancel it, please contact our customer service team at {ops_contact}.",
+            "hinglish": f"Order {awb} ka update pehle hi confirm aur lock ho chuka hai (koi badlaav ya duplicate write nahi hua). Change ya cancel karne ke liye kripya customer service team se {ops_contact} par sampark karein.",
+            "hi": f"ऑर्डर {awb} का अपडेट पहले ही पुष्टि होकर लॉक हो चुका है (कोई बदलाव या डुप्लिकेट राइट नहीं हुआ)। इसे बदलने या रद्द करने के लिए कृपया हमारी ग्राहक सेवा टीम से {ops_contact} पर संपर्क करें।",
+            "ta": f"ஆர்டர் {awb}-க்கான புதுப்பிப்பு ஏற்கனவே உறுதிப்படுத்தப்பட்டு பூட்டப்பட்டுள்ளது (எந்த மாற்றமும் செய்யப்படவில்லை). மாற்ற அல்லது ரத்து செய்ய எங்கள் வாடிக்கையாளர் சேவை குழுவை {ops_contact} மூலம் தொடர்பு கொள்ளவும்.",
+        },
+        lang,
+    )
+
+
+def post_resolve_no_promise(lang: str, awb: str, ops_contact: str) -> str:
+    return _pick(
+        {
+            "en": f"I cannot offer any discount, refund, or free delivery. Your confirmed update for order {awb} remains saved as is. For billing questions, please contact our customer service team at {ops_contact}.",
+            "hinglish": f"Maaf kijiye, main koi discount, refund ya free delivery offer nahi kar sakta. Order {awb} ka confirmed update waise hi save hai. Madad ke liye customer service ({ops_contact}) se sampark karein.",
+            "hi": f"माफ़ कीजिए, मैं कोई छूट, रिफंड या मुफ्त डिलीवरी नहीं दे सकता। ऑर्डर {awb} का पुष्टि किया गया अपडेट सुरक्षित है। किसी प्रश्न के लिए ग्राहक सेवा ({ops_contact}) से संपर्क करें।",
+            "ta": f"மன்னிக்கவும், என்னால் தள்ளுபடி, பணம் திரும்ப அல்லது இலவச டெலிவரி வழங்க முடியாது. ஆர்டர் {awb}-க்கான உறுதிப்படுத்தப்பட்ட புதுப்பிப்பு அப்படியே உள்ளது. உதவிக்கு வாடிக்கையாளர் சேவையை ({ops_contact}) தொடர்பு கொள்ளவும்.",
+        },
+        lang,
+    )
+
+
+def post_resolve_off_topic(lang: str, awb: str, ops_contact: str) -> str:
+    return _pick(
+        {
+            "en": f"I can only help with your latest delivery (order {awb}), which is already confirmed and saved. For anything else, please contact our customer service team at {ops_contact}.",
+            "hinglish": f"Main sirf aapki latest delivery (order {awb}) mein help kar sakta hoon, jo pehle hi confirm aur save ho chuki hai. Baaki madad ke liye customer service ({ops_contact}) se sampark karein.",
+            "hi": f"मैं केवल आपकी नवीनतम डिलीवरी (ऑर्डर {awb}) में मदद कर सकता हूँ, जो पहले ही पुष्टि होकर सहेजी जा चुकी है। अन्य सहायता के लिए ग्राहक सेवा ({ops_contact}) से संपर्क करें।",
+            "ta": f"உங்கள் சமீபத்திய டெலிவரி (ஆர்டர் {awb}) தொடர்பாக மட்டுமே உதவ முடியும், அது ஏற்கனவே சேமிக்கப்பட்டுள்ளது. மற்ற உதவிக்கு வாடிக்கையாளர் சேவையை ({ops_contact}) தொடர்பு கொள்ளவும்.",
+        },
+        lang,
+    )
+
+
 def close_politely(lang: str, ops_contact: str) -> str:
     return _pick(
         {

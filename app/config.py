@@ -29,6 +29,7 @@ class Settings(BaseSettings):
 
     # Security
     key_encryption_secret: str = "dev-insecure-change-me-in-production"
+    tms_webhook_secret: str = ""  # Optional HMAC-SHA256 secret for X-TMS-Signature on /webhooks/tms
 
     # LLM (Gemini REST API)
     gemini_api_key: str = ""

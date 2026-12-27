@@ -24,14 +24,16 @@ from app.models import (
 )
 from app.safety import (
     check_output_promises,
+    check_output_safety,
     is_abuse,
     is_discount_or_refund_demand,
     is_opt_out,
+    is_post_resolve_reconfirmation,
     is_pure_acknowledgement,
     is_pure_confirmation,
 )
 from app.security import decrypt_secret, encrypt_secret, hash_tenant_key, mask_phone
-from app.tms_client import TMSClient, TMSError, TMSValidationError, get_tms_client
+from app.tms_client import TMSClient, TMSError, TMSValidationError, classify_tms_error, explain_tms_error, get_tms_client
 
 logger = logging.getLogger(__name__)
 
@@ -137,8 +139,10 @@ def _add_message(
     return msg
 
 
-def _apply_output_guardrail(reply: str, lang: str) -> tuple[str, bool, Optional[str]]:
-    violation, reason = check_output_promises(reply)
+def _apply_output_guardrail(
+    reply: str, lang: str, *, allowed_urls: set[str] | None = None
+) -> tuple[str, bool, Optional[str]]:
+    violation, reason = check_output_safety(reply, allowed_urls=allowed_urls)
     if violation:
         return templates.no_promise_refusal(lang), True, reason
     return reply, False, None
@@ -377,14 +381,14 @@ class NDRRescueOrchestrator:
             reply = await self._execute_opt_out(session, conv, api_key)
             return [reply]
 
-        # Hard Gate 4: Terminal closed_polite ignores further chat; resolved pure thanks stays polite (0 double-writes)
+        # Hard Gate 4: Terminal closed_polite ignores further chat; resolved replies are strictly read-only (0 double-writes)
         if conv.state == "CLOSED_POLITE":
             await session.flush()
             return []
-        if conv.state == "RESOLVED" and is_pure_acknowledgement(raw):
-            reply = templates.post_resolve_ack(conv.language, conv.awb)
-            _add_message(session, conv, "agent", reply, language=conv.language, provider="template", model="ack-v1")
-            await session.flush()
+        if conv.state == "RESOLVED":
+            reply = await self._handle_post_resolve_message(
+                session, conv, raw, brand_cfg, force_fallback=force_fallback
+            )
             return [reply]
 
         # Hard Gate 5: Pure unambiguous confirmation when a ready proposal is pending (0 LLM calls!)
@@ -568,6 +572,232 @@ class NDRRescueOrchestrator:
         await session.flush()
         return [safe_reply]
 
+    async def _handle_post_resolve_message(
+        self,
+        session: AsyncSession,
+        conv: Conversation,
+        raw: str,
+        brand_cfg: BrandConfig,
+        *,
+        force_fallback: bool = False,
+    ) -> str:
+        """Read-only handler after RESOLVED: ₹0 acks/reconfirmations/guardrails, 1 LLM Q&A max, then support template."""
+        ops = brand_cfg.ops_contact
+
+        # 1. Pure thanks/ack (₹0, keeps 1/1 LLM slot)
+        if is_pure_acknowledgement(raw):
+            reply = templates.post_resolve_ack(conv.language, conv.awb)
+            _add_message(session, conv, "agent", reply, language=conv.language, provider="template", model="ack-v1")
+            _add_timeline(
+                session,
+                conv,
+                "POST_RESOLVE_ACK",
+                "Zero double-writes verified — replied politely without calling TMS or LLM",
+                {"outcome_action": conv.outcome_action, "tms_writes_this_turn": 0},
+            )
+            await session.flush()
+            return reply
+
+        # 2. Short "is it confirmed/saved?" double-check (₹0, keeps 1/1 LLM slot)
+        if is_post_resolve_reconfirmation(raw):
+            reply = templates.post_resolve_outcome_summary(
+                conv.language, conv.awb, conv.outcome_action, conv.outcome_payload, conv.payment_link, ops
+            )
+            _add_message(
+                session, conv, "agent", reply, language=conv.language, provider="template", model="reconfirm-v1"
+            )
+            _add_timeline(
+                session,
+                conv,
+                "POST_RESOLVE_ACK",
+                "Re-confirmed saved order outcome without calling TMS or LLM (0 extra writes)",
+                {"outcome_action": conv.outcome_action, "reconfirmed": True, "tms_writes_this_turn": 0},
+            )
+            await session.flush()
+            return reply
+
+        # 3. Abuse & discount guardrails (₹0, keeps RESOLVED state & 1/1 LLM slot)
+        if is_abuse(raw):
+            reply = templates.close_politely(conv.language, ops)
+            _add_message(
+                session, conv, "agent", reply, language=conv.language, provider="template", model="safety-abuse-v1"
+            )
+            _add_timeline(
+                session,
+                conv,
+                "POST_RESOLVE_SUPPORT_REDIRECT",
+                f"Post-resolve abuse handled calmly; directed to support ({ops}), 0 TMS writes",
+                {"outcome_action": conv.outcome_action, "ops_contact": ops, "tms_writes_this_turn": 0},
+            )
+            await session.flush()
+            return reply
+
+        if is_discount_or_refund_demand(raw):
+            reply = templates.post_resolve_no_promise(conv.language, conv.awb, ops)
+            _add_message(
+                session,
+                conv,
+                "agent",
+                reply,
+                language=conv.language,
+                provider="template",
+                model="safety-nopromise-v1",
+                guardrail_triggered=True,
+                guardrail_reason="Post-resolve discount/refund request refused per brand policy",
+            )
+            _add_timeline(
+                session,
+                conv,
+                "NO_PROMISE_ENFORCED",
+                "Refused post-resolve discount/refund request; saved outcome unchanged",
+                {"outcome_action": conv.outcome_action, "ops_contact": ops, "tms_writes_this_turn": 0},
+            )
+            await session.flush()
+            return reply
+
+        # 4. Enforce strict 1-time LLM call cap after RESOLVED (no schema migration required)
+        used_stmt = (
+            select(TimelineEvent.id)
+            .where(
+                TimelineEvent.conversation_id == conv.id,
+                TimelineEvent.event_type == "POST_RESOLVE_LLM_REPLY",
+            )
+            .limit(1)
+        )
+        already_used = (await session.execute(used_stmt)).first() is not None
+        if already_used:
+            reply = templates.post_resolve_support_contact(conv.language, conv.awb, ops)
+            _add_message(
+                session,
+                conv,
+                "agent",
+                reply,
+                language=conv.language,
+                provider="template",
+                model="post-resolve-support-v1",
+            )
+            _add_timeline(
+                session,
+                conv,
+                "POST_RESOLVE_SUPPORT_REDIRECT",
+                f"Post-resolve LLM limit reached (1/1) — directed to customer service ({ops}), 0 TMS writes",
+                {
+                    "outcome_action": conv.outcome_action,
+                    "ops_contact": ops,
+                    "reason": "post_resolve_llm_limit_reached",
+                    "tms_writes_this_turn": 0,
+                },
+            )
+            await session.flush()
+            return reply
+
+        # 5. First substantive query after RESOLVED -> single guarded read-only LLM call
+        hist_stmt = (
+            select(Message)
+            .where(Message.conversation_id == conv.id)
+            .order_by(Message.id.desc())
+            .limit(6)
+        )
+        recent_rows = list(reversed((await session.execute(hist_stmt)).scalars().all()))
+        history = [{"role": m.role, "text": m.text} for m in recent_rows[:-1]]
+
+        res = await self.llm.reply_post_resolve(
+            customer_text=raw,
+            current_language=conv.language,
+            brand=conv.brand,
+            awb=conv.awb,
+            outcome_action=conv.outcome_action,
+            outcome_payload=conv.outcome_payload,
+            has_payment_link=bool(conv.payment_link),
+            city=conv.city,
+            ops_contact=ops,
+            history=history,
+            force_fallback=force_fallback,
+        )
+        dec = res.decision
+        conv.language = dec.language or conv.language
+        meta = {
+            "masked_prompt_json": res.masked_prompt_json,
+            "provider": res.provider,
+            "model": res.model,
+            "tokens_in": res.tokens_in,
+            "tokens_out": res.tokens_out,
+            "cost_inr": res.cost_inr,
+            "latency_ms": res.latency_ms,
+        }
+
+        triggered = False
+        reason: Optional[str] = None
+        if dec.category == "payment_link" and conv.outcome_action == "prepaid":
+            reply = templates.post_resolve_payment_link(conv.language, conv.awb, conv.payment_link, ops)
+        elif dec.category == "outcome_faq" and conv.outcome_action == "address_update":
+            # Render exact saved address locally so line1 never touches Gemini
+            reply = templates.post_resolve_outcome_summary(
+                conv.language, conv.awb, conv.outcome_action, conv.outcome_payload, conv.payment_link, ops
+            )
+        elif dec.category == "no_promise_demand":
+            reply = templates.post_resolve_no_promise(conv.language, conv.awb, ops)
+            triggered = True
+            reason = "Post-resolve no-promise policy triggered"
+        elif dec.category == "abuse":
+            reply = templates.close_politely(conv.language, ops)
+        elif dec.category == "off_topic":
+            reply = templates.post_resolve_off_topic(conv.language, conv.awb, ops)
+        elif res.provider == "gemini" and dec.reply.strip():
+            reply = dec.reply.strip()
+            allowed_urls = {conv.payment_link} if conv.payment_link else set()
+            violation, v_reason = check_output_safety(reply, allowed_urls=allowed_urls)
+            if violation:
+                reply = templates.post_resolve_no_promise(conv.language, conv.awb, ops)
+                triggered = True
+                reason = v_reason
+            elif dec.category in ("change_request", "support_redirect") and ops.lower() not in reply.lower():
+                reply = f"{reply} For further help, contact our customer service team at {ops}."
+        elif dec.category == "outcome_faq":
+            reply = templates.post_resolve_outcome_summary(
+                conv.language, conv.awb, conv.outcome_action, conv.outcome_payload, conv.payment_link, ops
+            )
+        elif dec.category == "change_request":
+            reply = templates.post_resolve_change_redirect(conv.language, conv.awb, ops)
+        else:
+            reply = templates.post_resolve_support_contact(conv.language, conv.awb, ops)
+
+        _add_message(
+            session,
+            conv,
+            "agent",
+            reply,
+            language=conv.language,
+            guardrail_triggered=triggered,
+            guardrail_reason=reason,
+            **meta,
+        )
+        if triggered:
+            _add_timeline(
+                session,
+                conv,
+                "GUARDRAIL_TRIGGERED",
+                "Replaced unsafe post-resolve LLM reply",
+                {"reason": reason, "tms_writes_this_turn": 0},
+            )
+        _add_timeline(
+            session,
+            conv,
+            "POST_RESOLVE_LLM_REPLY",
+            f"Answered post-resolve query once (1/1, {dec.category}) — 0 TMS writes",
+            {
+                "outcome_action": conv.outcome_action,
+                "category": dec.category,
+                "provider": res.provider,
+                "model": res.model,
+                "llm_budget_used": 1,
+                "ops_contact": ops,
+                "tms_writes_this_turn": 0,
+            },
+        )
+        await session.flush()
+        return reply
+
     async def _handle_reattempt_intent(
         self,
         session: AsyncSession,
@@ -688,9 +918,23 @@ class NDRRescueOrchestrator:
                 )
             except TMSError as exc:
                 logger.warning("Pincode check failed: %s", exc)
+                kind = classify_tms_error(exc.status_code, str(exc))
+                explanation = explain_tms_error(kind, exc.status_code, str(exc), getattr(self.tms, "base_url", ""))
                 reply = templates.tms_temp_error(conv.language)
                 _add_message(session, conv, "agent", reply, language=conv.language, **meta)
-                _add_timeline(session, conv, "PINCODE_CHECK_ERROR", f"TMS error checking {merged_pin}: {exc}")
+                _add_timeline(
+                    session,
+                    conv,
+                    "PINCODE_CHECK_ERROR",
+                    f"TMS error checking {merged_pin}: {explanation}"[:255],
+                    {
+                        "pincode": merged_pin,
+                        "error_kind": kind,
+                        "status_code": exc.status_code,
+                        "explanation": explanation,
+                        "fallback_suggested": True,
+                    },
+                )
                 await session.flush()
                 return [reply]
 
@@ -800,7 +1044,22 @@ class NDRRescueOrchestrator:
                 },
             )
         except TMSError as exc:
-            _add_timeline(session, conv, "WRITEBACK_FAILED", f"Opt-out TMS write failed: {exc}")
+            kind = classify_tms_error(exc.status_code, str(exc))
+            explanation = explain_tms_error(kind, exc.status_code, str(exc), getattr(self.tms, "base_url", ""))
+            _add_timeline(
+                session,
+                conv,
+                "WRITEBACK_FAILED",
+                f"Opt-out TMS write failed: {explanation}"[:255],
+                {
+                    "action": "opt_out",
+                    "error_kind": kind,
+                    "status_code": exc.status_code,
+                    "error": str(exc)[:240],
+                    "explanation": explanation,
+                    "fallback_suggested": True,
+                },
+            )
 
         reply = templates.opt_out_confirmed(conv.language)
         _add_message(
@@ -821,6 +1080,30 @@ class NDRRescueOrchestrator:
     ) -> str:
         action = proposal["action"]
         payload = proposal["payload"]
+        # Re-check live brand policy right before write-back (prevents TOCTOU if disabled after proposal)
+        brand_cfg = await get_brand_config(session, conv.brand)
+        allowed = list(brand_cfg.allowed_actions or DEFAULT_ALLOWED_ACTIONS)
+        if action not in allowed:
+            conv.pending_proposal = None
+            conv.state = "COLLECTING_DETAILS"
+            reply = templates.action_disabled_by_brand(conv.language, action, conv.brand)
+            _add_message(
+                session,
+                conv,
+                "agent",
+                reply,
+                language=conv.language,
+                **(meta or {"provider": "template", "model": "brand-policy-v1"}),
+            )
+            _add_timeline(
+                session,
+                conv,
+                "BRAND_POLICY_BLOCKED",
+                f"Blocked confirmation of '{action}' per updated {conv.brand} config",
+                {"allowed_actions": allowed},
+            )
+            await session.flush()
+            return reply
         try:
             wb = await self._tms_for_conv(conv).execute_writeback(
                 session,
@@ -847,7 +1130,22 @@ class NDRRescueOrchestrator:
             await session.flush()
             return reply
         except TMSError as exc:
-            _add_timeline(session, conv, "WRITEBACK_FAILED", f"TMS writeback failed for {action}: {exc}")
+            kind = classify_tms_error(exc.status_code, str(exc))
+            explanation = explain_tms_error(kind, exc.status_code, str(exc), getattr(self.tms, "base_url", ""))
+            _add_timeline(
+                session,
+                conv,
+                "WRITEBACK_FAILED",
+                f"TMS writeback failed for {action}: {explanation}"[:255],
+                {
+                    "action": action,
+                    "error_kind": kind,
+                    "status_code": exc.status_code,
+                    "error": str(exc)[:240],
+                    "explanation": explanation,
+                    "fallback_suggested": True,
+                },
+            )
             conv.state = "HANDED_TO_OPS"
             reply = templates.tms_temp_error(conv.language)
             _add_message(session, conv, "agent", reply, language=conv.language, **(meta or {"provider": "template", "model": "tms-err-v1"}))
@@ -903,29 +1201,31 @@ class NDRRescueOrchestrator:
 
     async def send_reminder(self, session: AsyncSession, conv: Conversation) -> dict[str, Any]:
         """Enforce strictly 1 reminder for non-responsive customers, then hand off to ops."""
-        if conv.opted_out or conv.state == "OPTED_OUT":
-            return {"status": "blocked", "reason": "Customer opted out — messaging forbidden"}
-        if conv.state in ("RESOLVED", "CLOSED_POLITE", "HANDED_TO_OPS"):
-            return {"status": "blocked", "reason": f"Conversation already in state '{conv.state}'"}
-        if conv.human_takeover or conv.state == "HUMAN_TAKEOVER":
-            return {"status": "blocked", "reason": "Human takeover is active"}
+        async with _get_conv_lock(conv.id):
+            await session.refresh(conv)
+            if conv.opted_out or conv.state == "OPTED_OUT":
+                return {"status": "blocked", "reason": "Customer opted out — messaging forbidden"}
+            if conv.state in ("RESOLVED", "CLOSED_POLITE", "HANDED_TO_OPS"):
+                return {"status": "blocked", "reason": f"Conversation already in state '{conv.state}'"}
+            if conv.human_takeover or conv.state == "HUMAN_TAKEOVER":
+                return {"status": "blocked", "reason": "Human takeover is active"}
 
-        if conv.reminder_count >= 1:
-            conv.state = "HANDED_TO_OPS"
-            _add_timeline(
-                session, conv, "HANDED_TO_OPS",
-                "No reply after 1 reminder — handed off to Gurugram NDR desk (no spam policy)",
-            )
+            if conv.reminder_count >= 1:
+                conv.state = "HANDED_TO_OPS"
+                _add_timeline(
+                    session, conv, "HANDED_TO_OPS",
+                    "No reply after 1 reminder — handed off to Gurugram NDR desk (no spam policy)",
+                )
+                await session.flush()
+                return {"status": "handed_to_ops", "reminder_count": conv.reminder_count}
+
+            msg_text = templates.reminder_message(conv.language, conv.brand, conv.awb)
+            conv.reminder_count += 1
+            conv.state = "REMINDED"
+            _add_message(session, conv, "agent", msg_text, language=conv.language, provider="template", model="reminder-v1")
+            _add_timeline(session, conv, "REMINDER_SENT", "Sent single follow-up reminder (1/1 max)")
             await session.flush()
-            return {"status": "handed_to_ops", "reminder_count": conv.reminder_count}
-
-        msg_text = templates.reminder_message(conv.language, conv.brand, conv.awb)
-        conv.reminder_count += 1
-        conv.state = "REMINDED"
-        _add_message(session, conv, "agent", msg_text, language=conv.language, provider="template", model="reminder-v1")
-        _add_timeline(session, conv, "REMINDER_SENT", "Sent single follow-up reminder (1/1 max)")
-        await session.flush()
-        return {"status": "reminded", "reminder_count": conv.reminder_count, "message": msg_text}
+            return {"status": "reminded", "reminder_count": conv.reminder_count, "message": msg_text}
 
 
 async def replay_failed_writebacks(
@@ -972,62 +1272,74 @@ async def replay_failed_writebacks(
             counts["skipped_local_demo"] += 1
             continue
 
-        try:
-            api_key = decrypt_secret(conv.tms_api_key_enc)
-        except ValueError:
-            counts["skipped_key_error"] += 1
-            continue
+        async with _get_conv_lock(conv.id):
+            await session.refresh(conv)
+            # Never overwrite opted-out or politely-closed threads with an older non-opt-out writeback
+            if ledger.action != "opt_out" and (
+                conv.opted_out or conv.state in ("OPTED_OUT", "CLOSED_POLITE")
+            ):
+                counts["skipped_validation"] += 1
+                continue
+            if conv.state == "RESOLVED" and conv.outcome_action and conv.outcome_action != ledger.action:
+                counts["skipped_validation"] += 1
+                continue
 
-        try:
-            wb = await tms_client.execute_writeback(
+            try:
+                api_key = decrypt_secret(conv.tms_api_key_enc)
+            except ValueError:
+                counts["skipped_key_error"] += 1
+                continue
+
+            try:
+                wb = await tms_client.execute_writeback(
+                    session,
+                    conversation_id=conv.id,
+                    api_key=api_key,
+                    awb=ledger.awb,
+                    action=ledger.action,
+                    payload=ledger.payload_json or {},
+                )
+            except TMSValidationError:
+                counts["skipped_validation"] += 1
+                continue
+            except TMSError:
+                counts["still_failed"] += 1
+                continue
+
+            if ledger.action == "opt_out":
+                conv.opted_out = True
+                conv.state = "OPTED_OUT"
+            else:
+                conv.state = "RESOLVED"
+                payment_link = (wb.response or {}).get("payment_link")
+                if ledger.action == "prepaid" and payment_link:
+                    conv.payment_link = str(payment_link)
+            conv.pending_proposal = None
+            conv.outcome_action = ledger.action
+            conv.outcome_payload = ledger.payload_json or {}
+            conv.resolved_at = utcnow()
+
+            ev_type = "WRITEBACK_RECONCILED" if wb.reconciled else "WRITEBACK_COMMITTED"
+            _add_timeline(
                 session,
-                conversation_id=conv.id,
-                api_key=api_key,
-                awb=ledger.awb,
-                action=ledger.action,
-                payload=ledger.payload_json or {},
+                conv,
+                ev_type,
+                f"Outbox replay succeeded for {ledger.action} ({wb.status}, {wb.attempts} attempt(s))",
+                {
+                    "action": ledger.action,
+                    "idempotency_key": wb.idempotency_key,
+                    "status": wb.status,
+                    "http_status": wb.http_status,
+                    "attempts": wb.attempts,
+                    "reconciled": wb.reconciled,
+                    "replayed": True,
+                    "trace": wb.trace,
+                },
             )
-        except TMSValidationError:
-            counts["skipped_validation"] += 1
-            continue
-        except TMSError:
-            counts["still_failed"] += 1
-            continue
-
-        if ledger.action == "opt_out":
-            conv.opted_out = True
-            conv.state = "OPTED_OUT"
-        else:
-            conv.state = "RESOLVED"
-            payment_link = (wb.response or {}).get("payment_link")
-            if ledger.action == "prepaid" and payment_link:
-                conv.payment_link = str(payment_link)
-        conv.pending_proposal = None
-        conv.outcome_action = ledger.action
-        conv.outcome_payload = ledger.payload_json or {}
-        conv.resolved_at = utcnow()
-
-        ev_type = "WRITEBACK_RECONCILED" if wb.reconciled else "WRITEBACK_COMMITTED"
-        _add_timeline(
-            session,
-            conv,
-            ev_type,
-            f"Outbox replay succeeded for {ledger.action} ({wb.status}, {wb.attempts} attempt(s))",
-            {
-                "action": ledger.action,
-                "idempotency_key": wb.idempotency_key,
-                "status": wb.status,
-                "http_status": wb.http_status,
-                "attempts": wb.attempts,
-                "reconciled": wb.reconciled,
-                "replayed": True,
-                "trace": wb.trace,
-            },
-        )
-        await session.flush()
-        if wb.reconciled:
-            counts["reconciled"] += 1
-        else:
-            counts["committed"] += 1
+            await session.flush()
+            if wb.reconciled:
+                counts["reconciled"] += 1
+            else:
+                counts["committed"] += 1
 
     return counts

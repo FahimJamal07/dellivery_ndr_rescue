@@ -145,3 +145,37 @@ export interface ConfigStatus {
   allow_local_demo_fallback?: boolean;
   background_status?: BackgroundStatus;
 }
+
+export type TmsHealthState =
+  | 'connected'
+  | 'auth_error'
+  | 'rate_limited'
+  | 'server_error'
+  | 'unreachable'
+  | 'no_key';
+
+export interface TmsErrorEntry {
+  kind: TmsHealthState | 'validation_error' | string;
+  status_code?: number | null;
+  message: string;
+  explanation?: string;
+  path?: string;
+  at: string;
+}
+
+export interface TmsHealthStatus {
+  state: TmsHealthState;
+  http_status?: number | null;
+  latency_ms?: number | null;
+  error?: string | null;
+  explanation?: string | null;
+  base_url: string;
+  checked_at: string;
+  using_default_key: boolean;
+  key_configured: boolean;
+  last_ok_at?: string | null;
+  last_latency_ms?: number | null;
+  last_error?: TmsErrorEntry | null;
+  recent_errors: TmsErrorEntry[];
+  reliability?: OpsMetrics['tms_reliability'];
+}

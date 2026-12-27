@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import random
+import re
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
@@ -13,9 +14,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.models import PincodeCache, WritebackLedger, utcnow
+from app.safety import redact_secrets
 from app.security import hash_tenant_key, make_idempotency_key
 
 logger = logging.getLogger(__name__)
+
+_AWB_PATH_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def validate_awb(awb: str) -> str:
+    val = str(awb or "").strip()
+    if not _AWB_PATH_RE.match(val):
+        raise ValueError("Invalid AWB format")
+    return val
 
 
 class TMSError(Exception):
@@ -153,6 +164,49 @@ def _parse_tms_error(resp: httpx.Response) -> tuple[Optional[str], str]:
     return code, msg
 
 
+def classify_tms_error(status_code: Optional[int], message: str = "") -> str:
+    if status_code in (401, 403):
+        return "auth_error"
+    if status_code == 429:
+        return "rate_limited"
+    if status_code is not None and status_code >= 500:
+        return "server_error"
+    if status_code is not None and status_code >= 400:
+        return "validation_error"
+    low = (message or "").lower()
+    if any(tok in low for tok in ("timeout", "timed out", "connect", "network", "dns", "unreachable", "name or service")):
+        return "unreachable"
+    return "unreachable"
+
+
+def explain_tms_error(
+    kind: str,
+    status_code: Optional[int] = None,
+    detail: str = "",
+    base_url: str = "",
+) -> str:
+    """Return a clear, safe, user-facing explanation for a TMS connection or writeback error."""
+    clean_detail = (detail or "").strip()[:180]
+    host_part = f" ({base_url})" if base_url else ""
+    if kind == "no_key":
+        return "No TMS API key is configured. Set DEFAULT_TMS_API_KEY on the server, paste a sandbox key in Connection settings, or use Offline Mode."
+    if kind == "auth_error":
+        extra = f" Details: {clean_detail}" if clean_detail else ""
+        return f"TMS rejected the API key (HTTP {status_code or 401}). Check that your sandbox key is valid and active.{extra}"
+    if kind == "rate_limited":
+        return f"TMS rate limit hit (HTTP 429 — 30 RPM cap per key). Retries paused temporarily; wait a few seconds or switch to Offline Mode."
+    if kind == "server_error":
+        extra = f" ({clean_detail})" if clean_detail else ""
+        return f"TMS server returned HTTP {status_code or 500}{extra}. The upstream TMS server is experiencing errors; retry shortly or continue in Offline Mode."
+    if kind == "validation_error":
+        extra = f": {clean_detail}" if clean_detail else ""
+        return f"TMS rejected this request (HTTP {status_code or 400}){extra}"
+    if kind == "unreachable":
+        extra = f" [{clean_detail}]" if clean_detail else ""
+        return f"Could not reach TMS server{host_part}{extra}. Check network connectivity or TMS_BASE_URL, or continue in Offline Mode."
+    return clean_detail or "Unexpected TMS error occurred."
+
+
 class TMSClient:
     """Resilient, multi-tenant, rate-limited client for the Dellivery TMS API."""
 
@@ -182,6 +236,140 @@ class TMSClient:
         self._http: Optional[httpx.AsyncClient] = None
         # Local in-memory fallback cache for pincodes when session is not supplied
         self._pin_mem_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        # Passive health state updated on every real TMS call (zero extra RPM cost)
+        self.last_ok_at: Optional[str] = None
+        self.last_latency_ms: Optional[int] = None
+        self.last_error: Optional[dict[str, Any]] = None
+        self.recent_errors: deque[dict[str, Any]] = deque(maxlen=5)
+        self._health_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+    def _record_ok(self, latency_ms: int) -> None:
+        self.last_ok_at = utcnow().isoformat()
+        self.last_latency_ms = max(0, int(latency_ms))
+        self.last_error = None
+
+    def _record_error(
+        self,
+        kind: str,
+        status_code: Optional[int],
+        message: str,
+        path: str,
+    ) -> dict[str, Any]:
+        safe_msg = redact_secrets(str(message or ""))[:200]
+        entry = {
+            "kind": kind,
+            "status_code": status_code,
+            "message": safe_msg,
+            "explanation": explain_tms_error(kind, status_code, safe_msg, self.base_url),
+            "path": path,
+            "at": utcnow().isoformat(),
+        }
+        self.last_error = entry
+        self.recent_errors.appendleft(entry)
+        return entry
+
+    async def probe_health(
+        self,
+        api_key: str,
+        *,
+        timeout_seconds: float = 4.0,
+        min_cache_seconds: float = 0.0,
+    ) -> dict[str, Any]:
+        """Single-attempt live health check (no retry storm) for UI status & recovery polling."""
+        key = (api_key or "").strip()
+        checked_at = utcnow().isoformat()
+        if not key:
+            return {
+                "state": "no_key",
+                "http_status": None,
+                "latency_ms": None,
+                "error": "No TMS API key configured",
+                "explanation": explain_tms_error("no_key", base_url=self.base_url),
+                "base_url": self.base_url,
+                "checked_at": checked_at,
+                "last_ok_at": self.last_ok_at,
+                "last_latency_ms": self.last_latency_ms,
+                "last_error": self.last_error,
+                "recent_errors": list(self.recent_errors),
+            }
+
+        cache_key = hash_tenant_key(key)
+        if min_cache_seconds > 0 and cache_key in self._health_cache:
+            exp, cached = self._health_cache[cache_key]
+            if time.monotonic() < exp:
+                return dict(cached)
+
+        client = await self._client()
+        headers = {
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+        }
+        t0 = time.monotonic()
+        try:
+            resp = await client.get(
+                "/v1/ndr",
+                params={"status": "open", "per_page": 1, "page": 1},
+                headers=headers,
+                timeout=httpx.Timeout(timeout_seconds),
+            )
+        except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            msg = f"{type(exc).__name__}: {exc}"[:180]
+            entry = self._record_error("unreachable", None, msg, "/v1/ndr")
+            return {
+                "state": "unreachable",
+                "http_status": None,
+                "latency_ms": latency_ms,
+                "error": msg,
+                "explanation": entry["explanation"],
+                "base_url": self.base_url,
+                "checked_at": checked_at,
+                "last_ok_at": self.last_ok_at,
+                "last_latency_ms": self.last_latency_ms,
+                "last_error": self.last_error,
+                "recent_errors": list(self.recent_errors),
+            }
+
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        if 200 <= resp.status_code < 300:
+            self._record_ok(latency_ms)
+            result = {
+                "state": "connected",
+                "http_status": resp.status_code,
+                "latency_ms": latency_ms,
+                "error": None,
+                "explanation": None,
+                "base_url": self.base_url,
+                "checked_at": checked_at,
+                "last_ok_at": self.last_ok_at,
+                "last_latency_ms": self.last_latency_ms,
+                "last_error": None,
+                "recent_errors": list(self.recent_errors),
+            }
+            if min_cache_seconds > 0:
+                self._health_cache[cache_key] = (time.monotonic() + min_cache_seconds, result)
+            return result
+
+        code, msg = _parse_tms_error(resp)
+        kind = classify_tms_error(resp.status_code, msg)
+        err_text = redact_secrets(f"{code}: {msg}" if code else msg)
+        entry = self._record_error(kind, resp.status_code, err_text, "/v1/ndr")
+        result = {
+            "state": kind,
+            "http_status": resp.status_code,
+            "latency_ms": latency_ms,
+            "error": err_text[:180],
+            "explanation": entry["explanation"],
+            "base_url": self.base_url,
+            "checked_at": checked_at,
+            "last_ok_at": self.last_ok_at,
+            "last_latency_ms": self.last_latency_ms,
+            "last_error": self.last_error,
+            "recent_errors": list(self.recent_errors),
+        }
+        if min_cache_seconds > 0:
+            self._health_cache[cache_key] = (time.monotonic() + min_cache_seconds, result)
+        return result
 
     async def _client(self) -> httpx.AsyncClient:
         if self._http is None or self._http.is_closed:
@@ -234,6 +422,7 @@ class TMSClient:
         for attempt in range(1, self.max_retries + 2):
             await self.limiter.acquire(tenant_hash, priority=priority)
             self.metrics.total_requests += 1
+            t0 = time.monotonic()
             try:
                 resp = await client.request(
                     method,
@@ -250,6 +439,7 @@ class TMSClient:
                     self.metrics.retries += 1
                     await asyncio.sleep(self._compute_backoff(attempt - 1))
                     continue
+                self._record_error("unreachable", None, f"{type(exc).__name__}: {exc}", path)
                 raise TMSError(f"TMS {method} {path} failed after {attempt} attempts: {exc}") from exc
 
             if resp.status_code == 429:
@@ -260,6 +450,7 @@ class TMSClient:
                     self.metrics.retries += 1
                     await asyncio.sleep(self._compute_backoff(attempt - 1, retry_after))
                     continue
+                self._record_error("rate_limited", 429, f"Rate limit exceeded on {path}", path)
                 raise TMSError(f"TMS 429 rate limit exceeded on {path}", status_code=429)
 
             if resp.status_code >= 500:
@@ -269,6 +460,7 @@ class TMSClient:
                     self.metrics.retries += 1
                     await asyncio.sleep(self._compute_backoff(attempt - 1))
                     continue
+                self._record_error("server_error", resp.status_code, f"HTTP {resp.status_code} on {method} {path}", path)
                 raise TMSError(
                     f"TMS {resp.status_code} on {method} {path} after {attempt} attempts",
                     status_code=resp.status_code,
@@ -276,6 +468,8 @@ class TMSClient:
 
             if resp.status_code >= 400:
                 code, msg = _parse_tms_error(resp)
+                if resp.status_code in (401, 403):
+                    self._record_error("auth_error", resp.status_code, msg, path)
                 raise TMSValidationError(msg, status_code=resp.status_code, code=code)
 
             try:
@@ -288,8 +482,10 @@ class TMSClient:
                     self.metrics.retries += 1
                     await asyncio.sleep(self._compute_backoff(attempt - 1))
                     continue
+                self._record_error("server_error", resp.status_code, "Invalid JSON response body", path)
                 raise TMSError(f"TMS returned invalid JSON on {path}") from exc
 
+            self._record_ok(int((time.monotonic() - t0) * 1000))
             trace.append(f"attempt {attempt}: {resp.status_code} ok")
             return resp.status_code, data, attempt, trace
 
@@ -323,20 +519,22 @@ class TMSClient:
         return results
 
     async def get_ndr_by_awb(self, api_key: str, awb: str, priority: bool = True) -> Optional[dict[str, Any]]:
+        safe_awb = validate_awb(awb)
         _, data, _, _ = await self._request_with_retry(
             "GET",
             "/v1/ndr",
             api_key,
-            params={"awb": awb},
+            params={"awb": safe_awb},
             priority=priority,
         )
         items = data.get("data") or []
         return items[0] if items else None
 
     async def get_shipment(self, api_key: str, awb: str, priority: bool = True) -> dict[str, Any]:
+        safe_awb = validate_awb(awb)
         _, data, _, _ = await self._request_with_retry(
             "GET",
-            f"/v1/shipments/{awb}",
+            f"/v1/shipments/{safe_awb}",
             api_key,
             priority=priority,
         )
@@ -441,6 +639,7 @@ class TMSClient:
     ) -> WritebackResult:
         if action not in _ACTION_ENDPOINTS:
             raise ValueError(f"Unsupported TMS writeback action: {action}")
+        safe_awb = validate_awb(awb)
 
         idem_key = make_idempotency_key(conversation_id, action, payload)
         stmt = select(WritebackLedger).where(WritebackLedger.idempotency_key == idem_key)
@@ -475,7 +674,7 @@ class TMSClient:
             session.add(ledger)
             await session.flush()
 
-        path = _ACTION_ENDPOINTS[action].format(awb=awb)
+        path = _ACTION_ENDPOINTS[action].format(awb=safe_awb)
         tenant_hash = hash_tenant_key(api_key)
         headers = {
             "Authorization": f"Bearer {api_key}",
@@ -485,6 +684,7 @@ class TMSClient:
         client = await self._client()
         trace: list[str] = []
         last_err: Optional[str] = None
+        last_status: Optional[int] = None
 
         for attempt in range(1, self.max_retries + 2):
             ledger.attempts = (ledger.attempts or 0) + 1
@@ -522,11 +722,13 @@ class TMSClient:
 
             await self.limiter.acquire(tenant_hash, priority=True)
             self.metrics.total_requests += 1
+            t0 = time.monotonic()
 
             try:
                 resp = await client.post(path, json=payload, headers=headers)
             except (httpx.TimeoutException, httpx.NetworkError) as exc:
                 self.metrics.dropped_responses += 1
+                last_status = None
                 last_err = f"{type(exc).__name__}: {exc}"
                 trace.append(f"attempt {attempt}: dropped response ({type(exc).__name__})")
                 if attempt <= self.max_retries:
@@ -538,6 +740,7 @@ class TMSClient:
             if resp.status_code == 429:
                 self.metrics.rate_limit_hits += 1
                 retry_after = resp.headers.get("Retry-After")
+                last_status = 429
                 last_err = f"429 rate limited (Retry-After={retry_after})"
                 trace.append(f"attempt {attempt}: {last_err}")
                 if attempt <= self.max_retries:
@@ -548,6 +751,7 @@ class TMSClient:
 
             if resp.status_code >= 500:
                 self.metrics.server_errors += 1
+                last_status = resp.status_code
                 last_err = f"HTTP {resp.status_code}"
                 trace.append(f"attempt {attempt}: {last_err}")
                 if attempt <= self.max_retries:
@@ -561,6 +765,8 @@ class TMSClient:
                 ledger.status = "FAILED"
                 ledger.http_status = resp.status_code
                 ledger.last_error = f"{code}: {msg}" if code else msg
+                if resp.status_code in (401, 403):
+                    self._record_error("auth_error", resp.status_code, msg, path)
                 await session.flush()
                 raise TMSValidationError(msg, status_code=resp.status_code, code=code)
 
@@ -568,6 +774,7 @@ class TMSClient:
                 data = resp.json() if resp.content else {}
             except ValueError:
                 self.metrics.dropped_responses += 1
+                last_status = resp.status_code
                 last_err = "Invalid JSON response body"
                 trace.append(f"attempt {attempt}: {last_err}")
                 if attempt <= self.max_retries:
@@ -576,6 +783,7 @@ class TMSClient:
                     continue
                 break
 
+            self._record_ok(int((time.monotonic() - t0) * 1000))
             ledger.status = "COMMITTED"
             ledger.http_status = resp.status_code
             ledger.response_json = data
@@ -621,9 +829,12 @@ class TMSClient:
             pass
 
         ledger.status = "FAILED"
+        ledger.http_status = last_status
         ledger.last_error = last_err or "Exhausted retries"
+        kind = classify_tms_error(last_status, ledger.last_error)
+        self._record_error(kind, last_status, ledger.last_error, path)
         await session.flush()
-        raise TMSError(f"TMS writeback {action} for {awb} failed: {ledger.last_error}")
+        raise TMSError(f"TMS writeback {action} for {awb} failed: {ledger.last_error}", status_code=last_status)
 
 
 _default_tms_client: Optional[TMSClient] = None

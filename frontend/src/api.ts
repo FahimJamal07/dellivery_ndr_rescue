@@ -4,6 +4,7 @@ import type {
   ConversationDetail,
   ConversationSummary,
   OpsMetrics,
+  TmsHealthStatus,
 } from './types';
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -26,6 +27,10 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getConfig: () => req<ConfigStatus>('/api/config/status'),
+  getTmsHealth: (customKey?: string) =>
+    req<TmsHealthStatus>('/api/tms/health', {
+      headers: customKey?.trim() ? { 'X-TMS-API-Key': customKey.trim() } : {},
+    }),
   getMetrics: () => req<OpsMetrics>('/api/metrics'),
   listConversations: (params: Record<string, string>) => {
     const qs = new URLSearchParams(

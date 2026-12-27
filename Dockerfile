@@ -23,5 +23,9 @@ COPY docs/ ./docs/
 COPY data/pilot_pack/sample_conversations.jsonl ./data/pilot_pack/sample_conversations.jsonl
 COPY --from=frontend-builder /build/dist ./frontend/dist
 
+RUN adduser --system --no-create-home --group appuser \
+    && chown -R appuser:appuser /app
+USER appuser
+
 # Single worker ensures safe in-process per-tenant rate limiting & conversation locks
 CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"]

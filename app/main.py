@@ -1,5 +1,7 @@
 import asyncio
 import csv
+import hashlib
+import hmac
 import io
 import logging
 import re
@@ -35,7 +37,7 @@ from app.models import (
     WritebackLedger,
     utcnow,
 )
-from app.safety import scrub_pii_for_llm
+from app.safety import redact_secrets, scrub_pii_for_llm
 from app.schemas import (
     BrandConfigUpdate,
     ConversationDetailOut,
@@ -51,7 +53,7 @@ from app.schemas import (
     TakeoverRequest,
 )
 from app.security import hash_tenant_key, mask_api_key
-from app.tms_client import TMSError, get_tms_client
+from app.tms_client import TMSError, classify_tms_error, explain_tms_error, get_tms_client, validate_awb
 
 settings = get_settings()
 
@@ -71,16 +73,23 @@ _URL_KEY_PARAM_RE = re.compile(r"([?&]key=)[^&\s]+", re.IGNORECASE)
 
 
 class PIIRedactingFilter(logging.Filter):
-    """Ensure logs never leak raw phone numbers, emails, UPI IDs, or API key query params."""
+    """Ensure logs never leak raw phone numbers, emails, UPI IDs, tokens, or API key query params."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
-            msg = scrub_pii_for_llm(record.getMessage())
+            msg = scrub_pii_for_llm(redact_secrets(record.getMessage()))
             record.msg = _URL_KEY_PARAM_RE.sub(r"\1[REDACTED]", msg)
             record.args = ()
         except (TypeError, ValueError):
             pass
         return True
+
+
+def _csv_safe(val: Any) -> Any:
+    """Neutralize spreadsheet formula injection (=, +, -, @, tab, CR)."""
+    if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + val
+    return val
 
 
 def _install_pii_log_filters() -> None:
@@ -213,8 +222,15 @@ async def _background_outbox_replayer(interval_seconds: int) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     _install_pii_log_filters()
-    await init_db()
     s = get_settings()
+    if s.app_env.lower() == "production" and (
+        s.key_encryption_secret == "dev-insecure-change-me-in-production"
+        or len(s.key_encryption_secret.strip()) < 24
+    ):
+        raise RuntimeError(
+            "KEY_ENCRYPTION_SECRET must be set to a strong secret (>=24 chars) in production"
+        )
+    await init_db()
     poll_interval = s.auto_poll_interval_seconds
     replay_interval = s.outbox_retry_interval_seconds
     poller_task: Optional[asyncio.Task[None]] = None
@@ -254,6 +270,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    return response
 
 
 def get_orchestrator() -> NDRRescueOrchestrator:
@@ -360,6 +386,26 @@ async def healthz() -> dict[str, str]:
 async def readyz(session: AsyncSession = Depends(get_session)) -> dict[str, str]:
     await session.execute(text("SELECT 1"))
     return {"status": "ready"}
+
+
+@app.get("/api/tms/health")
+async def tms_health(
+    x_tms_api_key: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    """Single-attempt live TMS health probe (key accepted via header only, never URL)."""
+    s = get_settings()
+    custom_key = (x_tms_api_key or "").strip()
+    default_key = s.default_tms_api_key.strip()
+    api_key = custom_key or default_key
+    client = get_tms_client()
+    probe = await client.probe_health(
+        api_key,
+        min_cache_seconds=0.0 if custom_key else 5.0,
+    )
+    probe["using_default_key"] = bool(not custom_key and default_key)
+    probe["key_configured"] = bool(api_key)
+    probe["reliability"] = client.metrics.snapshot()
+    return probe
 
 
 @app.get("/api/config/status")
@@ -505,7 +551,9 @@ async def simulator_start(
         await session.commit()
     except TMSError as exc:
         await session.rollback()
-        raise HTTPException(status_code=502, detail=f"TMS error: {exc}") from exc
+        kind = classify_tms_error(exc.status_code, str(exc))
+        explanation = explain_tms_error(kind, exc.status_code, str(exc), get_tms_client().base_url)
+        raise HTTPException(status_code=502, detail=explanation) from exc
 
     return {
         "conversation_id": conv.id,
@@ -578,15 +626,33 @@ async def tms_sync(
 async def tms_webhook(
     request: Request,
     x_tms_api_key: Optional[str] = Header(default=None),
+    x_tms_signature: Optional[str] = Header(default=None),
     session: AsyncSession = Depends(get_session),
     orch: NDRRescueOrchestrator = Depends(get_orchestrator),
 ) -> dict[str, Any]:
     """Receive ndr.created webhook events idempotently (supplements polling)."""
-    payload = await request.json()
+    raw_body = await request.body()
+    if len(raw_body) > 256_000:
+        raise HTTPException(status_code=413, detail="Webhook payload too large")
+    webhook_secret = get_settings().tms_webhook_secret.strip()
+    if webhook_secret:
+        expected = hmac.new(webhook_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        provided = (x_tms_signature or "").strip()
+        if not provided or not hmac.compare_digest(expected, provided):
+            raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    try:
+        import json as _json
+        payload = _json.loads(raw_body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
     ndr = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
-    awb = (ndr or {}).get("awb") if isinstance(ndr, dict) else None
-    if not awb:
+    awb_raw = (ndr or {}).get("awb") if isinstance(ndr, dict) else None
+    if not awb_raw:
         return {"accepted": False, "reason": "No awb in payload"}
+    try:
+        awb = validate_awb(awb_raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid awb format") from exc
 
     api_key = (x_tms_api_key or get_settings().default_tms_api_key).strip()
     if not api_key:
@@ -604,8 +670,12 @@ async def tms_webhook(
     if existing is not None:
         return {"accepted": True, "deduped": True, "conversation_id": existing[0]}
 
-    conv, _ = await orch.start_conversation(session, awb=awb, tms_api_key=api_key, is_eval=False, ndr_snapshot=ndr)
-    await session.commit()
+    try:
+        conv, _ = await orch.start_conversation(session, awb=awb, tms_api_key=api_key, is_eval=False, ndr_snapshot=ndr)
+        await session.commit()
+    except TMSError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=502, detail=f"TMS webhook error: {exc}") from exc
     _runtime_state["last_webhook_at"] = datetime.now(timezone.utc)
     _runtime_state["total_webhook_events"] += 1
     return {"accepted": True, "deduped": False, "conversation_id": conv.id}
@@ -621,7 +691,7 @@ async def list_conversations(
     reason_code: Optional[str] = None,
     language: Optional[str] = None,
     outcome_action: Optional[str] = None,
-    q: Optional[str] = None,
+    q: Optional[str] = Query(default=None, max_length=100),
     include_eval: bool = True,
     limit: int = Query(default=100, ge=1, le=500),
     session: AsyncSession = Depends(get_session),
@@ -640,13 +710,14 @@ async def list_conversations(
     if not include_eval:
         stmt = stmt.where(Conversation.is_eval.is_(False))
     if q:
-        like = f"%{q.strip()}%"
+        esc = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like = f"%{esc}%"
         stmt = stmt.where(
             or_(
-                Conversation.awb.ilike(like),
-                Conversation.customer_name.ilike(like),
-                Conversation.brand.ilike(like),
-                Conversation.city.ilike(like),
+                Conversation.awb.ilike(like, escape="\\"),
+                Conversation.customer_name.ilike(like, escape="\\"),
+                Conversation.brand.ilike(like, escape="\\"),
+                Conversation.city.ilike(like, escape="\\"),
             )
         )
 
@@ -688,17 +759,38 @@ async def toggle_takeover(
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    conv.human_takeover = body.enabled
     if body.enabled:
+        if conv.opted_out or conv.state == "OPTED_OUT":
+            raise HTTPException(
+                status_code=409,
+                detail="Customer opted out — conversation cannot enter human takeover",
+            )
+        conv.human_takeover = True
         conv.state = "HUMAN_TAKEOVER"
         summary = "Human ops agent took over conversation (AI paused)"
     else:
+        conv.human_takeover = False
         if conv.opted_out:
             conv.state = "OPTED_OUT"
         elif conv.outcome_action:
             conv.state = "RESOLVED"
         else:
-            conv.state = "AWAITING_REPLY"
+            closed_ev = (
+                await session.execute(
+                    select(TimelineEvent.id)
+                    .where(
+                        TimelineEvent.conversation_id == conv.id,
+                        TimelineEvent.event_type == "CLOSED_POLITE",
+                    )
+                    .limit(1)
+                )
+            ).first()
+            if closed_ev is not None:
+                conv.state = "CLOSED_POLITE"
+            elif (conv.pending_proposal or {}).get("ready_to_confirm"):
+                conv.state = "AWAITING_CONFIRMATION"
+            else:
+                conv.state = "AWAITING_REPLY"
         summary = "Conversation returned to AI orchestrator"
 
     session.add(
@@ -934,8 +1026,9 @@ async def export_exceptions_csv(session: AsyncSession = Depends(get_session)) ->
     writer.writerow(["conversation_id", "awb", "brand", "reason_code", "attempt_no", "cod_amount", "city", "language", "state", "reminder_count", "phone_masked", "updated_at"])
     for c in rows:
         writer.writerow([
-            c.id, c.awb, c.brand, c.reason_code, c.attempt_no, c.cod_amount,
-            c.city, c.language, c.state, c.reminder_count, c.customer_phone_masked,
+            _csv_safe(c.id), _csv_safe(c.awb), _csv_safe(c.brand), _csv_safe(c.reason_code),
+            c.attempt_no, c.cod_amount, _csv_safe(c.city), _csv_safe(c.language),
+            _csv_safe(c.state), c.reminder_count, _csv_safe(c.customer_phone_masked),
             c.updated_at.isoformat() if c.updated_at else "",
         ])
     buf.seek(0)
@@ -997,8 +1090,9 @@ async def update_brand(
 # --- Serve React Static Bundle (single-origin production deploy) ---
 
 _DIST_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
-if _DIST_DIR.exists():
-    assets_dir = _DIST_DIR / "assets"
+_DIST_ROOT = _DIST_DIR.resolve()
+if _DIST_ROOT.exists():
+    assets_dir = _DIST_ROOT / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
@@ -1006,7 +1100,8 @@ if _DIST_DIR.exists():
     async def serve_spa(full_path: str):
         if full_path.startswith("api/") or full_path.startswith("webhooks/"):
             return JSONResponse(status_code=404, content={"detail": "Not found"})
-        candidate = _DIST_DIR / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(str(candidate))
-        return FileResponse(str(_DIST_DIR / "index.html"))
+        if full_path:
+            candidate = (_DIST_ROOT / full_path).resolve()
+            if candidate.is_relative_to(_DIST_ROOT) and candidate.is_file():
+                return FileResponse(str(candidate))
+        return FileResponse(str(_DIST_ROOT / "index.html"))

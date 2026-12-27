@@ -48,6 +48,9 @@ const EVENT_LABELS: Record<string, string> = {
   WRITEBACK_RECONCILED: 'TMS reconciled',
   WRITEBACK_FAILED: 'TMS write failed',
   WRITEBACK_VALIDATION_ERROR: 'TMS rejected write',
+  POST_RESOLVE_ACK: 'Double-write check passed',
+  POST_RESOLVE_LLM_REPLY: 'Post-resolve reply (1/1)',
+  POST_RESOLVE_SUPPORT_REDIRECT: 'Redirected to support',
   OPT_OUT_COMMITTED: 'Opt-out saved',
   OPT_OUT_BLOCKED: 'Blocked (opted out)',
   NO_PROMISE_ENFORCED: 'Discount refused',
@@ -124,6 +127,9 @@ const EVENT_TONES: Record<string, FlowTone> = {
   // Stage 5: Committed / Reconciled Write-Back (Emerald)
   WRITEBACK_COMMITTED: 'emerald',
   WRITEBACK_RECONCILED: 'emerald',
+  POST_RESOLVE_ACK: 'emerald',
+  POST_RESOLVE_LLM_REPLY: 'teal',
+  POST_RESOLVE_SUPPORT_REDIRECT: 'teal',
 };
 
 export function eventFlowTone(evType: string): FlowTone {

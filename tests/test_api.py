@@ -95,3 +95,77 @@ async def test_eval_hooks_and_ops_api_end_to_end():
         main_mod.app.dependency_overrides.clear()
         await tms.aclose()
         await eng.dispose()
+
+
+@pytest.mark.asyncio
+async def test_tms_health_probe_states_and_explanations():
+    secret_key = "tms_super_secret_should_never_leak"
+    mode = {"val": "ok"}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if mode["val"] == "ok":
+            return httpx.Response(200, json={"data": [], "next_page": None})
+        if mode["val"] == "auth":
+            return httpx.Response(401, json={"error": {"code": "UNAUTHORIZED", "message": "Invalid key"}})
+        if mode["val"] == "rate":
+            return httpx.Response(429, json={"error": {"code": "RATE_LIMIT", "message": "Too many requests"}})
+        if mode["val"] == "server":
+            return httpx.Response(502, json={"error": {"code": "BAD_GATEWAY", "message": "Upstream down"}})
+        raise httpx.ConnectError("Connection refused", request=req)
+
+    client = TMSClient(
+        base_url="https://mock.tms",
+        transport=httpx.MockTransport(handler),
+        max_retries=0,
+        backoff_base=0.01,
+    )
+    orig_get_tms = main_mod.get_tms_client
+    main_mod.get_tms_client = lambda: client
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=main_mod.app), base_url="http://test") as ac:
+            # no_key (when server default is empty and header omitted)
+            r_nokey = await client.probe_health("")
+            assert r_nokey["state"] == "no_key"
+            assert "No TMS API key" in r_nokey["explanation"]
+
+            # connected
+            mode["val"] = "ok"
+            r_ok = await ac.get("/api/tms/health", headers={"X-TMS-API-Key": secret_key})
+            assert r_ok.status_code == 200
+            assert r_ok.json()["state"] == "connected"
+            assert r_ok.json()["latency_ms"] is not None
+
+            # auth_error (401)
+            mode["val"] = "auth"
+            r_auth = await ac.get("/api/tms/health", headers={"X-TMS-API-Key": secret_key})
+            assert r_auth.status_code == 200
+            assert r_auth.json()["state"] == "auth_error"
+            assert "rejected the API key" in r_auth.json()["explanation"]
+            assert secret_key not in str(r_auth.json())
+
+            # rate_limited (429)
+            mode["val"] = "rate"
+            r_rate = await ac.get("/api/tms/health", headers={"X-TMS-API-Key": secret_key})
+            assert r_rate.status_code == 200
+            assert r_rate.json()["state"] == "rate_limited"
+            assert "429" in r_rate.json()["explanation"]
+
+            # server_error (502)
+            mode["val"] = "server"
+            r_srv = await ac.get("/api/tms/health", headers={"X-TMS-API-Key": secret_key})
+            assert r_srv.status_code == 200
+            assert r_srv.json()["state"] == "server_error"
+            assert "HTTP 502" in r_srv.json()["explanation"]
+
+            # unreachable (network error)
+            mode["val"] = "down"
+            r_down = await ac.get("/api/tms/health", headers={"X-TMS-API-Key": secret_key})
+            assert r_down.status_code == 200
+            assert r_down.json()["state"] == "unreachable"
+            assert "Could not reach TMS server" in r_down.json()["explanation"]
+            assert len(r_down.json()["recent_errors"]) >= 4
+            assert secret_key not in str(r_down.json())
+    finally:
+        main_mod.get_tms_client = orig_get_tms
+        await client.aclose()

@@ -257,6 +257,35 @@ textarea {
   white-space: nowrap;
 }
 
+.sys-status-btn {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 9px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.sys-status-btn:hover {
+  background: var(--surface-subtle);
+}
+
+.sys-status-btn.ok {
+  border-color: var(--emerald-border);
+  color: #065f46;
+}
+
+.sys-status-btn.warn {
+  border-color: var(--amber-border);
+  color: #92400e;
+}
+
+.sys-status-btn.error {
+  border-color: var(--rose-border);
+  color: var(--rose);
+  background: var(--rose-soft);
+}
+
 /* ---- Dot Indicators (Linear / Stripe style) ---- */
 .dot {
   width: 6px;
@@ -508,6 +537,246 @@ textarea {
   background: var(--rose-soft);
   color: var(--rose);
   border-color: var(--rose-border);
+}
+
+.toast.warn {
+  background: var(--amber-soft);
+  color: #92400e;
+  border-color: var(--amber-border);
+}
+
+.toast.ok {
+  background: var(--emerald-soft);
+  color: #065f46;
+  border-color: var(--emerald-border);
+}
+
+/* ---- TMS Status Pill, Offline Switch & Connection Drawer ---- */
+.offline-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  border-radius: 999px;
+  padding: 4px 10px 4px 5px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.offline-switch:hover {
+  background: var(--surface-subtle);
+}
+
+.offline-switch.on {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: #92400e;
+}
+
+.switch-track {
+  position: relative;
+  width: 26px;
+  height: 15px;
+  border-radius: 999px;
+  background: #d1d5db;
+  transition: background 0.18s ease;
+  flex-shrink: 0;
+}
+
+.offline-switch.on .switch-track {
+  background: var(--amber-dot);
+}
+
+.switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform 0.18s ease;
+}
+
+.offline-switch.on .switch-thumb {
+  transform: translateX(11px);
+}
+
+.switch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tms-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  border-radius: var(--radius);
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.tms-pill:hover {
+  background: var(--surface-subtle);
+}
+
+.tms-pill.ok {
+  border-color: var(--emerald-border);
+  background: var(--emerald-soft);
+  color: #065f46;
+}
+
+.tms-pill.warn,
+.tms-pill.offline {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+  color: #92400e;
+}
+
+.tms-pill.error {
+  border-color: var(--rose-border);
+  background: var(--rose-soft);
+  color: var(--rose);
+}
+
+.tms-drawer {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.tms-drawer-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tms-health-info {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tms-health-headline {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.tms-host {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.tms-health-sub {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.tms-error-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--rose-border);
+  background: var(--rose-soft);
+  color: var(--rose);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.tms-metrics-inline {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.tms-metrics-inline strong {
+  color: var(--ink-secondary);
+}
+
+.tms-recent-errors {
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.tms-recent-errors summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 550;
+}
+
+.tms-recent-errors ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tms-drawer-key-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
+}
+
+.tms-key-input-wrap {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  max-width: 460px;
+}
+
+.tms-drawer-scenario {
+  display: grid;
+  grid-template-columns: 1.2fr 0.9fr 1fr auto;
+  gap: 10px;
+  align-items: end;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 10px;
+}
+
+@media (max-width: 900px) {
+  .tms-drawer-scenario {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 
 .toast-close {
@@ -1734,16 +2003,16 @@ textarea {
   font-size: 10.5px;
   font-weight: 700;
   margin-top: 2px;
-  background: #ffffff;
-  color: #9ca3af;
-  border: 1.5px solid #d1d5db;
-  transition: background 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s;
+  background: #f8fafc;
+  color: #94a3b8;
+  border: 1.5px solid #cbd5e1;
+  transition: background 0.24s ease, border-color 0.24s ease, color 0.24s ease, box-shadow 0.24s ease;
 }
 
 .trace-stage.is-armed .stage-node {
-  color: var(--tone-fg);
-  border-color: var(--tone-border);
-  background: var(--tone-bg);
+  color: #64748b;
+  border-color: #cbd5e1;
+  background: #f8fafc;
 }
 
 .trace-stage.is-done .stage-node,
@@ -1772,21 +2041,24 @@ textarea {
 .stage-content {
   padding: 6px 10px 7px;
   border-radius: 7px;
-  border: 1px solid transparent;
-  border-left: 3px solid transparent;
-  background: transparent;
-  transition: background 0.22s ease, border-color 0.22s ease;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #e2e8f0;
+  background: #ffffff;
+  transition: background 0.28s ease, border-color 0.28s ease, opacity 0.24s ease;
   min-width: 0;
 }
 
 .trace-stage.is-idle .stage-content {
-  opacity: 0.68;
+  background: #ffffff;
+  border-color: #e2e8f0;
+  border-left-color: #e2e8f0;
+  opacity: 0.78;
 }
 
 .trace-stage.is-armed .stage-content {
-  background: #fafafa;
-  border-color: var(--border-subtle);
-  border-left-color: var(--tone-border);
+  background: #ffffff;
+  border-color: #e2e8f0;
+  border-left-color: #cbd5e1;
 }
 
 .trace-stage.is-done .stage-content,
@@ -1797,6 +2069,7 @@ textarea {
   background: var(--tone-bg);
   border-color: var(--tone-border);
   border-left-color: var(--tone-dot);
+  opacity: 1;
 }
 
 .stage-head {
@@ -1809,7 +2082,8 @@ textarea {
 .stage-label {
   font-weight: 600;
   font-size: 12px;
-  color: var(--ink);
+  color: #64748b;
+  transition: color 0.24s ease;
 }
 
 .trace-stage.is-done .stage-label,
@@ -1828,14 +2102,15 @@ textarea {
   padding: 1px 6px;
   border-radius: 999px;
   white-space: nowrap;
-  border: 1px solid var(--border);
-  background: #ffffff;
-  color: var(--muted);
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #94a3b8;
+  transition: background 0.24s ease, border-color 0.24s ease, color 0.24s ease;
 }
 
 .trace-stage.is-armed .stage-pill {
-  border-color: var(--tone-border);
-  color: var(--tone-fg);
+  border-color: #e2e8f0;
+  color: #94a3b8;
 }
 
 .trace-stage.is-done .stage-pill,
@@ -2642,6 +2917,13 @@ textarea {
   .trace-stage.is-active .stage-node,
   .tl-event.is-latest .tl-node {
     animation: none;
+  }
+  .stage-node,
+  .stage-content,
+  .stage-label,
+  .stage-pill,
+  .trace-stage:not(:last-child)::before {
+    transition: none;
   }
 }
 

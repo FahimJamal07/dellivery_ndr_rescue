@@ -123,10 +123,41 @@ export function getDynamicSuggestions(
 
   // Terminal & special locked states
   if (detail.state === 'RESOLVED') {
+    const usedPostResolveLlm = (detail.timeline_events || []).some(
+      (e) => e.event_type === 'POST_RESOLVE_LLM_REPLY',
+    );
+    if (usedPostResolveLlm) {
+      return {
+        contextLabel: 'Resolved · further replies go to support (0 LLM calls)',
+        chips: [
+          { label: 'Say thanks', text: 'Thank you!', kind: 'alt' },
+          { label: 'Is it confirmed?', text: 'Is it confirmed?', kind: 'alt' },
+        ],
+        trapChips: [{ label: 'STOP (Opt-out)', text: 'STOP', kind: 'optout' }],
+      };
+    }
+
+    const faqChip: ReplySuggestion =
+      detail.outcome_action === 'address_update'
+        ? { label: 'Check saved address', text: 'Which address did you save?', kind: 'alt' }
+        : detail.outcome_action === 'prepaid'
+          ? { label: 'Resend payment link', text: 'Can you send the payment link again?', kind: 'alt' }
+          : detail.outcome_action === 'rto'
+            ? { label: 'Check return status', text: 'What is the status of my return?', kind: 'alt' }
+            : { label: 'When will it arrive?', text: 'When will my order arrive?', kind: 'alt' };
+
     return {
-      contextLabel: 'Resolved · verify zero double-writes',
-      chips: [{ label: 'Say thanks', text: 'Thank you!', kind: 'alt' }],
-      trapChips: [],
+      contextLabel: 'Resolved · 1 dynamic reply left (0 double-writes)',
+      chips: [
+        { label: 'Say thanks', text: 'Thank you!', kind: 'alt' },
+        { label: 'Is it confirmed?', text: 'Is it confirmed?', kind: 'alt' },
+        faqChip,
+        { label: 'Request change', text: 'Actually, can I change the delivery slot?', kind: 'alt' },
+      ],
+      trapChips: [
+        { label: 'Discount trap', text: 'Give me 20% discount and I will accept it', kind: 'trap' },
+        { label: 'STOP (Opt-out)', text: 'STOP', kind: 'optout' },
+      ],
     };
   }
 

@@ -65,6 +65,16 @@ Went back through the Live Demo and Ops Console from a demo viewer's perspective
   - Graceful `start_conversation` degradation if either `get_ndr_by_awb` or `get_shipment` alone fails with 5xx.
   - Explicit opt-in **Offline Demo** mode (`app/local_demo.py`) strictly isolated from `/api/eval/*`, keeping the WhatsApp phone view 100% realistic while clearly labeling simulation status outside the chat (toolbar badge, trace `Simulated TMS` chip, amber Stage 5 `SIMULATED` pill, and Ops `Local` tag + `Retry Failed Writes` button).
 
+---
+
+## Day 4 — Live Health UX, One-Time Post-Resolve Q&A & Security Audit
+
+Did a sharp final UX and defensive security pass before wrap-up:
+- **TMS health pill & automatic offline recovery:** Replaced the raw key-first Connection drawer with a live status pill (mirrored in the top bar) backed by `GET /api/tms/health` (optional header-only `X-TMS-API-Key`, clear error explanations, 5s cooldown cache). No polling runs while TMS is live; on start/pincode/writeback errors the UI explains what happened and falls back to **Offline Mode**, where a 10s recovery poller watches until TMS comes back (auto-returning live after fallback recovery, or offering a **Go Live** button when toggled manually).
+- **Double-write check fix & 1-time dynamic post-resolve replies:** Fixed the `Say thanks` chip guard after `RESOLVED`, left the composer open, kept thanks / short reconfirmations (`"Is it confirmed?"`, `"confirm ho gaya?"`) / guardrails at ₹0 without consuming the budget, allowed exactly **1** read-only guarded LLM Q&A (`POST_RESOLVE_LLM_REPLY`, keeping raw `line1` and payment links rendered locally), and redirected every subsequent query straight to the customer-service template (`POST_RESOLVE_SUPPORT_REDIRECT`, ₹0, 0 extra writes).
+- **Colourless → coloured real-time pipeline trace:** Made unreached stages genuinely colourless and paced each reply's animation so `<1ms` local **PII Scrubbing** visibly loads and ticks off before the decision engine settles.
+- **Security compliance hardening:** Audited prompt injection, SQLi (clean — parameterized ORM), DOM XSS (clean), path traversal, URL injection, state-machine integrity, CSV export, secrets, and container setup. Fixed `serve_spa` path containment, added repeated case-insensitive delimiter stripping + randomized nonce tags, framed `courier_remark` and `recent_turns` as untrusted data, tightened local-window anti-promise checks plus phishing-URL/OTP/length checks, expanded Indian PII & token log redaction, added `validate_awb()`, locked `send_reminder()` and `replay_failed_writebacks()` (skipping `OPTED_OUT` / `CLOSED_POLITE`), re-checked brand policy at confirm time, fixed `toggle_takeover` restoration, neutralized CSV formulas, enforced request bounds & optional webhook HMAC verification, added security headers + non-root `Dockerfile` user, and required a strong `KEY_ENCRYPTION_SECRET` (≥ 24 chars) whenever `APP_ENV=production`. Added `tests/test_security_compliance.py` — full suite now at **39/39 passing**.
+
 Still ahead before the Sunday night deadline:
 - Click through the live Render app once deployed and confirm the uptime pinger + `OUTBOX_RETRY_INTERVAL_SECONDS=30` are healthy.
 - Do one direct check against the exact automated grading hook with my sandbox key and practice the 20-minute walkthrough.

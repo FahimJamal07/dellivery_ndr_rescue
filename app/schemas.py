@@ -1,14 +1,18 @@
+import re
 from datetime import datetime
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+_AWB_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SAFE_CONTACT_RE = re.compile(r"^[A-Za-z0-9@._+\-]+$")
 
 # --- Exact Eval Hook Contracts (from contest brief) ---
 
 
 class EvalCreateConversationRequest(BaseModel):
-    awb: str = Field(..., min_length=1)
-    tms_api_key: str = Field(..., min_length=1)
+    awb: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    tms_api_key: str = Field(..., min_length=1, max_length=256)
 
 
 class EvalMessageItem(BaseModel):
@@ -21,7 +25,7 @@ class EvalCreateConversationResponse(BaseModel):
 
 
 class EvalSendMessageRequest(BaseModel):
-    text: str = Field(..., min_length=1)
+    text: str = Field(..., min_length=1, max_length=2000)
 
 
 class EvalSendMessageResponse(BaseModel):
@@ -64,6 +68,23 @@ class LLMDecision(BaseModel):
     confidence: float = Field(default=0.8, ge=0.0, le=1.0)
 
 
+PostResolveCategory = Literal[
+    "outcome_faq",
+    "change_request",
+    "payment_link",
+    "off_topic",
+    "support_redirect",
+    "no_promise_demand",
+    "abuse",
+]
+
+
+class PostResolveLLMReply(BaseModel):
+    language: Literal["en", "hinglish", "hi", "ta"] = "en"
+    category: PostResolveCategory = "support_redirect"
+    reply: str = ""
+
+
 # --- Ops Console & Brand Config Schemas ---
 
 
@@ -71,11 +92,21 @@ class BrandConfigUpdate(BaseModel):
     tone: Optional[Literal["warm", "concise", "formal"]] = None
     allowed_actions: Optional[list[Literal["reattempt", "address_update", "prepaid", "rto"]]] = None
     default_language: Optional[Literal["en", "hinglish", "hi", "ta"]] = None
-    ops_contact: Optional[str] = None
+    ops_contact: Optional[str] = Field(default=None, min_length=3, max_length=120)
+
+    @field_validator("ops_contact")
+    @classmethod
+    def _validate_ops_contact(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        s = v.strip()
+        if not s or "://" in s or not _SAFE_CONTACT_RE.match(s):
+            raise ValueError("ops_contact must be an email, phone, or plain handle (no URLs or whitespace)")
+        return s
 
 
 class OpsMessageRequest(BaseModel):
-    text: str = Field(..., min_length=1)
+    text: str = Field(..., min_length=1, max_length=2000)
 
 
 class TakeoverRequest(BaseModel):
@@ -99,7 +130,7 @@ class SimulateNdrRequest(BaseModel):
         "COD_NOT_READY",
     ] = "CUSTOMER_NOT_REACHABLE"
     language: Optional[Literal["en", "hi", "ta"]] = None
-    customer_name: str = "Demo Customer"
+    customer_name: str = Field(default="Demo Customer", min_length=1, max_length=120)
     local_demo: bool = False
 
 

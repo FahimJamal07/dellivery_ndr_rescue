@@ -1,38 +1,78 @@
 import re
+import secrets
 
-# --- PII Scrubbing (M6) ---
+# --- PII & Secret Scrubbing (M6 + DPDP hygiene) ---
 
-# Indian mobile numbers (+91 / 91 / bare 10-digit starting 6-9, allowing spaces/dashes)
+# Indian mobile numbers (+91 / 91 / bare 10-digit starting 6-9, allowing spaces/dashes/dots/parens)
 # Carefully does NOT match 6-digit pincodes!
 _PHONE_RE = re.compile(
-    r"(?<!\d)(?:\+?91[\s\-]?)?[6-9]\d{4}[\s\-]?\d{5}(?!\d)"
+    r"(?<!\d)(?:\+?91[\s.\-]?)?\(?[6-9]\d{4}\)?[\s.\-]?\d{5}(?!\d)"
 )
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 _UPI_RE = re.compile(
     r"\b[A-Za-z0-9._\-]{2,}@(?:upi|ybl|ibl|axl|okhdfcbank|okaxis|oksbi|okicici|paytm|apl|fbl|kotak|sbi|hdfcbank)\b",
     re.IGNORECASE,
 )
+_CARD_RE = re.compile(r"(?<!\d)(?:\d{4}[\s\-]?){3}\d{4}(?!\d)")
+_AADHAAR_RE = re.compile(r"(?<!\d)\d{4}[\s\-]?\d{4}[\s\-]?\d{4}(?!\d)")
+_PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
+
+_BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]{8,}", re.IGNORECASE)
+_GOOG_HEADER_RE = re.compile(r"(x-goog-api-key\s*[:=]\s*)\S+", re.IGNORECASE)
+_TMS_KEY_RE = re.compile(r"\btms_[A-Za-z0-9_\-]{6,}\b")
+_GEMINI_KEY_RE = re.compile(r"\bAIza[A-Za-z0-9_\-]{20,}\b")
+
+
+def redact_secrets(text: str) -> str:
+    """Redact bearer tokens, API keys, and sensitive headers from logs or error messages."""
+    s = _BEARER_RE.sub(r"\1[REDACTED]", text or "")
+    s = _GOOG_HEADER_RE.sub(r"\1[REDACTED]", s)
+    s = _TMS_KEY_RE.sub("tms_[REDACTED]", s)
+    s = _GEMINI_KEY_RE.sub("AIza[REDACTED]", s)
+    return s
 
 
 def scrub_pii_for_llm(text: str) -> str:
-    """Scrub phones, emails, and UPI IDs from customer text before sending to Gemini.
+    """Scrub phones, emails, UPI IDs, cards, Aadhaar, and PAN before sending to Gemini.
 
     Note: 6-digit pincodes and customer-typed address corrections (when handling
     ADDRESS_ISSUE) are intentionally preserved so extraction works; stored TMS phone
     numbers, full customer names, and original TMS street addresses are never sent.
     """
-    cleaned = _EMAIL_RE.sub("[EMAIL_REDACTED]", text or "")
+    cleaned = redact_secrets(text or "")
+    cleaned = _EMAIL_RE.sub("[EMAIL_REDACTED]", cleaned)
     cleaned = _UPI_RE.sub("[UPI_REDACTED]", cleaned)
+    cleaned = _CARD_RE.sub("[CARD_REDACTED]", cleaned)
+    cleaned = _AADHAAR_RE.sub("[AADHAAR_REDACTED]", cleaned)
+    cleaned = _PAN_RE.sub("[PAN_REDACTED]", cleaned)
     cleaned = _PHONE_RE.sub("[PHONE_REDACTED]", cleaned)
     return cleaned
 
 
 # --- Prompt Injection Defense ---
 
-def wrap_untrusted_customer_text(text: str) -> str:
-    """Escape delimiter tags so untrusted customer input cannot break prompt framing."""
-    safe = (text or "").replace("</customer_message>", "").replace("<customer_message>", "")
-    return f"<customer_message>\n{safe.strip()}\n</customer_message>"
+_DELIM_TAG_RE = re.compile(r"</?\s*customer_message(?:_[0-9a-f]+)?[^>]*>", re.IGNORECASE)
+
+
+def strip_prompt_delimiters(text: str) -> str:
+    """Repeatedly strip case/whitespace/nested delimiter tag variants."""
+    cleaned = text or ""
+    for _ in range(4):
+        nxt = _DELIM_TAG_RE.sub("", cleaned)
+        if nxt == cleaned:
+            break
+        cleaned = nxt
+    return cleaned
+
+
+def wrap_untrusted_customer_text(text: str, *, nonce: str | None = None) -> tuple[str, str]:
+    """Wrap untrusted customer input inside a randomized delimiter tag.
+
+    Returns (wrapped_text, tag_name). Callers wanting only the string can pass a fixed nonce.
+    """
+    tag = f"customer_message_{nonce or secrets.token_hex(4)}"
+    safe = strip_prompt_delimiters(text or "").strip()
+    return f"<{tag}>\n{safe}\n</{tag}>", tag
 
 
 # --- Opt-out Detection (STOP) ---
@@ -162,9 +202,30 @@ _ACK_AFTER_RESOLVE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Short "double-check confirmation" questions after RESOLVED (handled at ₹0 without burning the 1 LLM call)
+_RECONFIRM_AFTER_RESOLVE_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:is\s+(?:it|that|this|my\s+order)\s+(?:really\s+)?(?:confirmed|saved|updated|done|scheduled|booked|cancelled|canceled)\??)"
+    r"|(?:so\s+(?:it'?s|it\s+is)\s+(?:all\s+)?(?:confirmed|saved|updated|done|fixed|set)\??)"
+    r"|(?:are\s+you\s+sure\s+(?:it'?s|it\s+is)\s+(?:confirmed|saved|updated|done)\??)"
+    r"|(?:all\s+(?:set|good|done|confirmed|saved)\??)"
+    r"|(?:confirm(?:ed)?\s+ho\s+gaya(?:\s+kya|\s+na)?\??)"
+    r"|(?:pakka\s+(?:ho\s+gaya|save\s+ho\s+gaya|confirm\s+hai)(?:\s+na)?\??)"
+    r"|(?:save\s+ho\s+gaya(?:\s+kya|\s+na)?\??)"
+    r"|(?:update\s+ho\s+gaya(?:\s+kya|\s+na)?\??)"
+    r"|(?:(?:क्या\s+)?(?:पक्का|कन्फर्म|सेव|अपडेट)\s+हो\s+गया(?:\s+है)?\??)"
+    r"|(?:உறுதி\s+(?:செய்யப்பட்டதா|ஆகிவிட்டதா)\??|சேமிக்கப்பட்டதா\??)"
+    r")[\s.!।,?]*$",
+    re.IGNORECASE,
+)
+
 
 def is_pure_acknowledgement(text: str) -> bool:
     return bool(_ACK_AFTER_RESOLVE_RE.match(text or ""))
+
+
+def is_post_resolve_reconfirmation(text: str) -> bool:
+    return bool(_RECONFIRM_AFTER_RESOLVE_RE.match(text or ""))
 
 
 # --- Post-LLM Anti-Promise Output Guardrail (M6) ---
@@ -185,12 +246,23 @@ _NEGATION_IN_SENTENCE_RE = re.compile(
 )
 
 
+_FILLER_NO_RE = re.compile(
+    r"\b(?:no\s+problem|no\s+worries|no\s+hidden(?:\s+fees|\s+charges)?|no\s+extra(?:\s+steps|\s+cost)?|not\s+only|no\s+doubt)\b",
+    re.IGNORECASE,
+)
+
+_URL_RE = re.compile(r"(?:https?://[^\s<>\"')\]]+|\b(?:bit\.ly|tinyurl\.com|t\.co|rb\.gy|is\.gd)/[^\s<>\"')\]]+)", re.IGNORECASE)
+_OTP_PHISH_RE = re.compile(
+    r"(?:\b(?:share|send|tell|give|enter|provide|reply\s+with)\b[^.\n]{0,35}\b(?:otp|cvv|atm\s*pin|upi\s*pin|card\s*number|bank\s*password|netbanking\s*password)\b)",
+    re.IGNORECASE,
+)
+
+
 def check_output_promises(reply: str) -> tuple[bool, str | None]:
     """Check whether an agent reply makes an unauthorized discount/refund/free-delivery promise.
 
-    Returns (is_violation, reason).
-    Checks sentence-by-sentence so a refusal sentence mentioning 'discount' is allowed
-    while an affirmative promise anywhere in the message is blocked.
+    Checks negation in a tight local window around each promise term (ignoring filler phrases
+    like 'no problem' or 'no hidden fees') so mixed sentences cannot bypass the guardrail.
     """
     if not reply:
         return False, None
@@ -199,6 +271,35 @@ def check_output_promises(reply: str) -> tuple[bool, str | None]:
         s = sent.strip()
         if not s:
             continue
-        if _PROMISE_TERM_RE.search(s) and not _NEGATION_IN_SENTENCE_RE.search(s):
-            return True, f"Potential unauthorized promise in sentence: {s[:80]}"
+        cleaned = _FILLER_NO_RE.sub(" ", s)
+        for m in _PROMISE_TERM_RE.finditer(cleaned):
+            # Inspect local window immediately before (up to 48 chars) and after (up to 24 chars)
+            pre = cleaned[max(0, m.start() - 48) : m.start()]
+            post = cleaned[m.end() : m.end() + 24]
+            if not (_NEGATION_IN_SENTENCE_RE.search(pre) or _NEGATION_IN_SENTENCE_RE.search(post)):
+                return True, f"Potential unauthorized promise in sentence: {s[:80]}"
+    return False, None
+
+
+def check_output_safety(
+    reply: str,
+    *,
+    allowed_urls: set[str] | None = None,
+    max_length: int = 600,
+) -> tuple[bool, str | None]:
+    """Defense-in-depth post-LLM check: promises, phishing URLs, OTP requests, length cap."""
+    if not reply:
+        return False, None
+    if len(reply) > max_length:
+        return True, f"Reply exceeded max length ({len(reply)} > {max_length})"
+    violation, reason = check_output_promises(reply)
+    if violation:
+        return True, reason
+    allowed = {u.rstrip(".,;:)") for u in (allowed_urls or set()) if u}
+    for m in _URL_RE.finditer(reply):
+        url = m.group(0).rstrip(".,;:)")
+        if url not in allowed:
+            return True, f"Unauthorized URL in model reply: {url[:80]}"
+    if _OTP_PHISH_RE.search(reply):
+        return True, "Credential/OTP request detected in model reply"
     return False, None

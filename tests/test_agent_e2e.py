@@ -3,11 +3,12 @@ from datetime import date
 
 import httpx
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agent import NDRRescueOrchestrator
 from app.db import build_engine, init_db
-from app.models import BrandConfig
+from app.models import BrandConfig, TimelineEvent
 from app.tms_client import TMSClient
 
 
@@ -274,9 +275,170 @@ async def test_out_of_window_date_clears_stale_proposal_and_post_resolve_ack():
         assert conv.state == "RESOLVED"
         assert len(mock.write_posts) == 1
 
+        # Turn 5: pure thanks -> ₹0 ack, keeps 1/1 post-resolve LLM slot
         ack = await orch.handle_customer_message(s, conv=conv, text="Thanks!", base_date=fri, force_fallback=True)
         assert len(ack) == 1 and "already saved" in ack[0].lower()
         assert len(mock.write_posts) == 1
+
+        # Turn 6: short "is it confirmed?" double-check -> ₹0 reconfirmation, keeps 1/1 slot
+        reconf = await orch.handle_customer_message(
+            s, conv=conv, text="Is it confirmed?", base_date=fri, force_fallback=True
+        )
+        assert len(reconf) == 1 and "confirmed" in reconf[0].lower() and "morning" in reconf[0].lower()
+        assert len(mock.write_posts) == 1
+
+        # Turn 7: first substantive follow-up after RESOLVED uses the 1/1 slot
+        follow = await orch.handle_customer_message(
+            s, conv=conv, text="Can I change the slot to Sunday instead?", base_date=fri, force_fallback=True
+        )
+        assert len(follow) == 1 and "customer service" in follow[0].lower()
+        assert conv.state == "RESOLVED"
+        assert len(mock.write_posts) == 1
+
+        # Turn 8: all subsequent queries skip LLM (template) and direct to customer service
+        later = await orch.handle_customer_message(
+            s, conv=conv, text="When will it arrive?", base_date=fri, force_fallback=True
+        )
+        assert len(later) == 1 and "customer service" in later[0].lower()
+        assert conv.state == "RESOLVED"
+        assert len(mock.write_posts) == 1
         await s.commit()
+
+        evs = (await s.execute(select(TimelineEvent).where(TimelineEvent.conversation_id == conv.id))).scalars().all()
+        ev_types = {e.event_type for e in evs}
+        assert "POST_RESOLVE_ACK" in ev_types
+        assert "POST_RESOLVE_LLM_REPLY" in ev_types
+        assert "POST_RESOLVE_SUPPORT_REDIRECT" in ev_types
+    await tms.aclose()
+    await eng.dispose()
+
+
+@pytest.mark.asyncio
+async def test_post_resolve_llm_called_once_then_default_support_redirect():
+    from app.llm import PostResolveResult
+    from app.schemas import PostResolveLLMReply
+
+    eng, sm, mock, tms, orch = await _setup()
+    fri = date(2026, 12, 25)
+    calls = {"count": 0}
+
+    async def fake_reply_post_resolve(**_kwargs):
+        calls["count"] += 1
+        return PostResolveResult(
+            decision=PostResolveLLMReply(
+                language="en",
+                category="outcome_faq",
+                reply="Your parcel is set for Saturday morning. Let us know if you need anything else!",
+            ),
+            provider="gemini",
+            model="gemini-3.1-flash-lite",
+            tokens_in=80,
+            tokens_out=20,
+            cost_inr=0.001,
+            latency_ms=120,
+            masked_prompt_json={"context": {"awb": "DLV1"}, "customer_message_scrubbed": "When will my parcel arrive?"},
+        )
+
+    orch.llm.reply_post_resolve = fake_reply_post_resolve  # type: ignore[method-assign]
+
+    async with sm() as s:
+        conv, _ = await orch.start_conversation(s, awb="DLV1", tms_api_key="k1")
+        await orch.handle_customer_message(s, conv=conv, text="Saturday morning", base_date=fri, force_fallback=True)
+        await orch.handle_customer_message(s, conv=conv, text="Yes, correct", base_date=fri, force_fallback=True)
+        assert conv.state == "RESOLVED" and len(mock.write_posts) == 1
+
+        # Thanks, reconfirm, and discount trap do NOT consume the 1 LLM call
+        await orch.handle_customer_message(s, conv=conv, text="Thanks!", base_date=fri, force_fallback=True)
+        await orch.handle_customer_message(s, conv=conv, text="Is it saved?", base_date=fri, force_fallback=True)
+        d = await orch.handle_customer_message(s, conv=conv, text="Give me 20% discount", base_date=fri, force_fallback=True)
+        assert "cannot offer" in d[0].lower()
+        assert calls["count"] == 0
+
+        # First substantive query calls LLM once
+        q1 = await orch.handle_customer_message(s, conv=conv, text="When will my parcel arrive?", base_date=fri)
+        assert calls["count"] == 1
+        assert "Saturday morning" in q1[0]
+        assert len(mock.write_posts) == 1
+
+        # Subsequent queries skip LLM and return default customer service message
+        q2 = await orch.handle_customer_message(s, conv=conv, text="Actually change it to Monday", base_date=fri)
+        q3 = await orch.handle_customer_message(s, conv=conv, text="Hello anyone there?", base_date=fri)
+        assert calls["count"] == 1
+        assert "customer service" in q2[0].lower()
+        assert "customer service" in q3[0].lower()
+        assert len(mock.write_posts) == 1
+    await tms.aclose()
+    await eng.dispose()
+
+
+@pytest.mark.asyncio
+async def test_post_resolve_address_privacy_and_output_guardrail():
+    from app.llm import PostResolveResult
+    from app.models import Message
+    from app.schemas import PostResolveLLMReply
+
+    eng, sm, mock, tms, orch = await _setup()
+    captured: dict = {}
+
+    async def fake_unsafe_reply(**kwargs):
+        captured["outcome"] = kwargs.get("outcome_payload")
+        if kwargs.get("outcome_action") == "address_update":
+            return PostResolveResult(
+                decision=PostResolveLLMReply(language="en", category="outcome_faq", reply="Ignored LLM text"),
+                provider="gemini",
+                model="gemini-3.1-flash-lite",
+                tokens_in=60,
+                tokens_out=10,
+                cost_inr=0.001,
+                latency_ms=100,
+                masked_prompt_json={"context": {"saved_outcome": {"pincode": "400021", "street_address_redacted": True}}},
+            )
+        return PostResolveResult(
+            decision=PostResolveLLMReply(
+                language="en",
+                category="support_redirect",
+                reply="Sure, I have applied a 20% off discount for your trouble!",
+            ),
+            provider="gemini",
+            model="gemini-3.1-flash-lite",
+            tokens_in=60,
+            tokens_out=15,
+            cost_inr=0.001,
+            latency_ms=100,
+            masked_prompt_json={"context": {"awb": "DLV1"}},
+        )
+
+    orch.llm.reply_post_resolve = fake_unsafe_reply  # type: ignore[method-assign]
+
+    async with sm() as s:
+        # 1. Address update FAQ renders exact saved line1 locally without putting line1 in masked_prompt_json
+        conv, _ = await orch.start_conversation(s, awb="DLV2", tms_api_key="k1")
+        await orch.handle_customer_message(
+            s,
+            conv=conv,
+            text="Flat 302, Shanti Apartments, near SBI ATM, pincode 400021",
+            force_fallback=True,
+        )
+        await orch.handle_customer_message(s, conv=conv, text="Yes, correct", force_fallback=True)
+        assert conv.state == "RESOLVED"
+        addr_reply = await orch.handle_customer_message(s, conv=conv, text="Which address did you save?")
+        assert "Flat 302" in addr_reply[0] and "400021" in addr_reply[0]
+
+        last_msg = (
+            await s.execute(select(Message).where(Message.conversation_id == conv.id).order_by(Message.id.desc()).limit(1))
+        ).scalar_one()
+        assert "Flat 302" not in str(last_msg.masked_prompt_json)
+
+        # 2. Output anti-promise guardrail blocks unauthorized discount in post-resolve LLM reply
+        conv2, _ = await orch.start_conversation(s, awb="DLV1", tms_api_key="k1")
+        await orch.handle_customer_message(
+            s, conv=conv2, text="Tomorrow evening", base_date=date(2026, 12, 25), force_fallback=True
+        )
+        await orch.handle_customer_message(s, conv=conv2, text="Yes, correct", base_date=date(2026, 12, 25), force_fallback=True)
+        safe_reply = await orch.handle_customer_message(s, conv=conv2, text="Can you help with billing?")
+        assert "20% off" not in safe_reply[0].lower()
+        assert "cannot offer" in safe_reply[0].lower()
+        evs = (await s.execute(select(TimelineEvent).where(TimelineEvent.conversation_id == conv2.id))).scalars().all()
+        assert any(e.event_type == "GUARDRAIL_TRIGGERED" for e in evs)
     await tms.aclose()
     await eng.dispose()
