@@ -48,7 +48,7 @@ Profiling the 2,000 seeded NDR events (`ndr_events.jsonl`), 300 sample conversat
 ## 5. Scope & Deliberate Non-Scope
 
 - **In Scope (5-day pilot):** M1 discovery note; M2 resilient multi-tenant TMS client (30 RPM limiter, 429/5xx backoff, pagination, `Idempotency-Key`, read-before-retry ledger); M3 multilingual agent (4 scripts, remark-specific openers, confirmation gate, 1-reminder cap, polite close); M4 synchronous write-back + per-shipment X-ray timeline; M5 Ops Console (filters, human takeover, metrics, exception CSV export); M6 safety (PII masking, anti-promise guardrail, `STOP` opt-out); G1 300-convo eval harness + ₹ cost; G2 live per-brand policy config; Bonus native Hindi/Tamil script + live pincode check.
-- **Explicitly Out of Scope (Phase 2):** Outbound voice calls (Twilio free tier only dials verified numbers — unusable for real customers), payment gateway checkout (handled by TMS payment link), SSO/RBAC login screen on pilot console, Kafka/Redis/microservices (overkill for 30 RPM pilot volume).
+- **Explicitly Out of Scope:** Outbound voice calls (Twilio free tier only dials verified numbers — unusable for real customers), payment gateway checkout (handled by TMS payment link), SSO/RBAC login screen on pilot console, Kafka/Redis/microservices (overkill for 30 RPM pilot volume).
 
 ## 6. Key Risks & Mitigations
 

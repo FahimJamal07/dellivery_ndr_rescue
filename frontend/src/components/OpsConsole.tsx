@@ -24,6 +24,8 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { pickEasterEgg } from '../easterEggs';
+import type { EasterEggKey } from '../easterEggs';
 import { BrandMark } from './BrandMark';
 import {
   displayCustomerName,
@@ -89,6 +91,9 @@ export function OpsConsole({
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<{ msg: string; error?: boolean } | null>(null);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const [easterEgg, setEasterEgg] = useState<string | null>(null);
+  const easterCountRef = useRef<Partial<Record<EasterEggKey, number>>>({});
+  const easterTimerRef = useRef<number | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const prevDetailIdRef = useRef<string | null>(null);
   const prevMsgCountRef = useRef<number>(0);
@@ -148,6 +153,21 @@ export function OpsConsole({
       loadDetail(selectedId);
     }
   }, [isActive, selectedId, loadDetail]);
+
+  useEffect(
+    () => () => {
+      if (easterTimerRef.current !== null) window.clearTimeout(easterTimerRef.current);
+    },
+    [],
+  );
+
+  const triggerEasterEgg = useCallback((key: EasterEggKey) => {
+    const count = easterCountRef.current[key] ?? 0;
+    easterCountRef.current[key] = count + 1;
+    setEasterEgg(pickEasterEgg(key, count));
+    if (easterTimerRef.current !== null) window.clearTimeout(easterTimerRef.current);
+    easterTimerRef.current = window.setTimeout(() => setEasterEgg(null), 3800);
+  }, []);
 
   // Allow Escape key to close the Audit Inspector drawer
   useEffect(() => {
@@ -844,6 +864,17 @@ export function OpsConsole({
                   );
                 })}
               </div>
+              {easterEgg && (
+                <button
+                  type="button"
+                  className="wa-easter-toast"
+                  role="status"
+                  aria-live="polite"
+                  onClick={() => setEasterEgg(null)}
+                >
+                  {easterEgg}
+                </button>
+              )}
               {showJumpLatest && (
                 <button
                   type="button"
@@ -873,10 +904,22 @@ export function OpsConsole({
               ) : (
                 <div className="wa-composer">
                   <div className="wa-composer-pill">
-                    <button type="button" className="wa-composer-icon" tabIndex={-1} aria-label="Emoji (demo)">
+                    <button
+                      type="button"
+                      className="wa-composer-icon"
+                      aria-label="Emoji"
+                      title="Emoji"
+                      onClick={() => triggerEasterEgg('emoji')}
+                    >
                       <Smile size={17} strokeWidth={1.8} />
                     </button>
-                    <button type="button" className="wa-composer-icon" tabIndex={-1} aria-label="Attach (demo)">
+                    <button
+                      type="button"
+                      className="wa-composer-icon"
+                      aria-label="Attach image"
+                      title="Attach image"
+                      onClick={() => triggerEasterEgg('attach')}
+                    >
                       <Plus size={17} strokeWidth={1.9} />
                     </button>
                     <label htmlFor="ops-reply-input" className="sr-only">Manual ops reply</label>
@@ -894,9 +937,10 @@ export function OpsConsole({
                   <button
                     type="button"
                     className={`wa-send-btn ${!opsText.trim() ? 'mic-idle' : ''}`}
-                    aria-label={opsText.trim() ? 'Send ops reply' : 'Voice message unavailable'}
-                    disabled={busy || !opsText.trim()}
-                    onClick={handleOpsSend}
+                    aria-label={opsText.trim() ? 'Send ops reply' : 'Voice note'}
+                    title={opsText.trim() ? 'Send ops reply' : 'Voice note'}
+                    disabled={busy}
+                    onClick={() => (opsText.trim() ? handleOpsSend() : triggerEasterEgg('mic'))}
                   >
                     {opsText.trim() ? <Send size={15} /> : <Mic size={16} />}
                   </button>

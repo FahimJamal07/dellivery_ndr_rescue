@@ -31,6 +31,8 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { OfflineOrigin } from '../App';
+import { pickEasterEgg } from '../easterEggs';
+import type { EasterEggKey } from '../easterEggs';
 import { BrandMark } from './BrandMark';
 import {
   eventFlowTone,
@@ -207,6 +209,9 @@ export function Simulator({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const [easterEgg, setEasterEgg] = useState<string | null>(null);
+  const easterCountRef = useRef<Partial<Record<EasterEggKey, number>>>({});
+  const easterTimerRef = useRef<number | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const prevConvIdRef = useRef<string | null>(null);
   const pendingExternalSyncRef = useRef(false);
@@ -225,7 +230,21 @@ export function Simulator({
     animTimersRef.current.push(id);
   }, []);
 
-  useEffect(() => () => clearAnimTimers(), [clearAnimTimers]);
+  useEffect(
+    () => () => {
+      clearAnimTimers();
+      if (easterTimerRef.current !== null) window.clearTimeout(easterTimerRef.current);
+    },
+    [clearAnimTimers],
+  );
+
+  const triggerEasterEgg = useCallback((key: EasterEggKey) => {
+    const count = easterCountRef.current[key] ?? 0;
+    easterCountRef.current[key] = count + 1;
+    setEasterEgg(pickEasterEgg(key, count));
+    if (easterTimerRef.current !== null) window.clearTimeout(easterTimerRef.current);
+    easterTimerRef.current = window.setTimeout(() => setEasterEgg(null), 3800);
+  }, []);
 
   useEffect(() => {
     if (openTmsDrawerSignal > 0) {
@@ -1046,17 +1065,41 @@ export function Simulator({
                   {labelState(currentState)}
                 </span>
               )}
-              <div className="wa-icon-group" aria-hidden="true">
-                <button type="button" className="wa-header-icon-btn" tabIndex={-1} title="Video call (demo)">
+              <div className="wa-icon-group">
+                <button
+                  type="button"
+                  className="wa-header-icon-btn"
+                  title="Video call"
+                  aria-label="Video call"
+                  onClick={() => triggerEasterEgg('video')}
+                >
                   <Video size={16} strokeWidth={1.8} />
                 </button>
-                <button type="button" className="wa-header-icon-btn" tabIndex={-1} title="Voice call (demo)">
+                <button
+                  type="button"
+                  className="wa-header-icon-btn"
+                  title="Voice call"
+                  aria-label="Voice call"
+                  onClick={() => triggerEasterEgg('phone')}
+                >
                   <Phone size={15} strokeWidth={1.8} />
                 </button>
-                <button type="button" className="wa-header-icon-btn" tabIndex={-1} title="Search chat (demo)">
+                <button
+                  type="button"
+                  className="wa-header-icon-btn"
+                  title="Search chat"
+                  aria-label="Search chat"
+                  onClick={() => triggerEasterEgg('search')}
+                >
                   <Search size={15} strokeWidth={1.8} />
                 </button>
-                <button type="button" className="wa-header-icon-btn" tabIndex={-1} title="Menu (demo)">
+                <button
+                  type="button"
+                  className="wa-header-icon-btn"
+                  title="Menu"
+                  aria-label="Menu"
+                  onClick={() => triggerEasterEgg('menu')}
+                >
                   <MoreVertical size={15} strokeWidth={1.8} />
                 </button>
               </div>
@@ -1166,6 +1209,17 @@ export function Simulator({
               </div>
             )}
           </div>
+          {easterEgg && (
+            <button
+              type="button"
+              className="wa-easter-toast"
+              role="status"
+              aria-live="polite"
+              onClick={() => setEasterEgg(null)}
+            >
+              {easterEgg}
+            </button>
+          )}
           {showJumpLatest && (
             <button
               type="button"
@@ -1231,10 +1285,22 @@ export function Simulator({
 
           <div className="wa-composer">
             <div className="wa-composer-pill">
-              <button type="button" className="wa-composer-icon" tabIndex={-1} aria-label="Emoji (demo)">
+              <button
+                type="button"
+                className="wa-composer-icon"
+                aria-label="Emoji"
+                title="Emoji"
+                onClick={() => triggerEasterEgg('emoji')}
+              >
                 <Smile size={18} strokeWidth={1.8} />
               </button>
-              <button type="button" className="wa-composer-icon" tabIndex={-1} aria-label="Attach (demo)">
+              <button
+                type="button"
+                className="wa-composer-icon"
+                aria-label="Attach image"
+                title="Attach image"
+                onClick={() => triggerEasterEgg('attach')}
+              >
                 <Plus size={18} strokeWidth={1.9} />
               </button>
               <label htmlFor="wa-input" className="sr-only">Customer reply message</label>
@@ -1263,10 +1329,11 @@ export function Simulator({
             </div>
             <button
               type="button"
-              className={`wa-send-btn ${!draft.trim() && convId && !isClosedPolite ? 'mic-idle' : ''}`}
-              aria-label={draft.trim() ? 'Send message' : 'Voice message unavailable in demo'}
-              disabled={!convId || busy || isClosedPolite || !draft.trim()}
-              onClick={() => send()}
+              className={`wa-send-btn ${!draft.trim() ? 'mic-idle' : ''}`}
+              aria-label={draft.trim() ? 'Send message' : 'Voice note'}
+              title={draft.trim() ? 'Send message' : 'Voice note'}
+              disabled={busy || (Boolean(draft.trim()) && (!convId || isClosedPolite))}
+              onClick={() => (draft.trim() ? send() : triggerEasterEgg('mic'))}
             >
               {draft.trim() ? <Send size={16} /> : <Mic size={17} />}
             </button>

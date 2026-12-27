@@ -134,7 +134,16 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
 
 ---
 
-## Deliberate Non-Scope & Production Roadmap
-- **Outbound voice calls:** Intentionally cut (free Twilio trial only dials verified numbers). Recommended Phase 2 with verified SIP trunking for `HANDED_TO_OPS` non-responders.
+## Non-Text Input Handling (Media, Audio, Calls & Emojis)
+- **Simulator & Ops UI buttons (Video, Voice, Search, Menu, Emoji, Attach/`+`, empty-input Mic):** Client-side simulation easter eggs show a brief toast explaining the button is not active — zero backend calls, zero LLM tokens, and zero `STOP`-compliance risk.
+- **Images, documents & video attachments:** Not supported in this text-only build. Only text payloads are accepted (`{"text": "..."}`); no files are uploaded, stored, or processed, and no TMS write is triggered.
+- **Voice notes / audio:** Not supported or transcribed. Customers are expected to reply via text (English, Hinglish, Hindi, or Tamil).
+- **Voice / video calls:** Not included in the build (free Twilio trial only dials verified numbers). Non-responders escalate to `HANDED_TO_OPS` so the human ops desk can follow up directly.
+- **Emojis:** Typed emojis pass through safely without breaking parsing or language detection (`detect_language` keeps the thread's current language when no script letters appear). Pure-emoji replies are evaluated through the guarded LLM/fallback path rather than blindly triggering a state change.
+
+---
+
+## Deliberate Non-Scope
+- **Outbound voice calls:** Intentionally out of scope (free Twilio trial only dials verified numbers); non-responders escalate to `HANDED_TO_OPS` for the human desk.
 - **Auth/RBAC:** Omitted on the demo Ops Console so evaluators can inspect live without friction; add SSO/RBAC before exposing to the 40-person Gurugram desk.
 - **No LangChain/Redis/Celery:** Keeps latency low, failures debuggable, and every line understandable.
