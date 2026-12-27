@@ -47,6 +47,7 @@ import type { ChatMessage, ConversationDetail, TmsHealthStatus } from '../types'
 
 interface Props {
   isActive?: boolean;
+  opsDeskName?: string;
   defaultTmsConfigured: boolean;
   onInspectInOps: (convId: string) => void;
   externalConvId?: string | null;
@@ -169,6 +170,7 @@ function tmsStatusMeta(
 
 export function Simulator({
   isActive = true,
+  opsDeskName = 'Gurugram NDR Desk',
   defaultTmsConfigured,
   onInspectInOps,
   externalConvId,
@@ -1109,7 +1111,7 @@ export function Simulator({
                     <div
                       className={`wa-bubble ${isCustomer ? 'out' : isOps ? 'ops' : 'in'} ${isFirstInGroup ? 'has-tail' : ''}`}
                     >
-                      {isOps && <div className="wa-ops-tag">Gurugram NDR Desk</div>}
+                      {isOps && <div className="wa-ops-tag">{opsDeskName}</div>}
                       <span className="wa-text">{m.text}</span>
                       <span className={`wa-text-spacer ${isCustomer ? 'out' : ''}`} aria-hidden="true" />
                       <span className="wa-meta">

@@ -52,6 +52,7 @@ function flowDotVar(tone: FlowTone): string {
 
 interface Props {
   isActive?: boolean;
+  opsDeskName?: string;
   focusConvId?: string | null;
   onFocusConsumed?: () => void;
   onOpenInSimulator?: (convId: string) => void;
@@ -66,6 +67,7 @@ interface AuditPayload {
 
 export function OpsConsole({
   isActive = true,
+  opsDeskName = 'Gurugram NDR Desk',
   focusConvId,
   onFocusConsumed,
   onOpenInSimulator,
@@ -744,7 +746,7 @@ export function OpsConsole({
                       <div
                         className={`bubble ${isCust ? 'customer' : isOps ? 'human_ops' : 'agent'} ${isFirstInGroup ? 'has-tail' : ''}`}
                       >
-                        {isOps && <div className="wa-ops-tag">Gurugram NDR Desk</div>}
+                        {isOps && <div className="wa-ops-tag">{opsDeskName}</div>}
                         <span className="wa-text">{m.text}</span>
                         <span className={`wa-text-spacer ${isCust ? 'out' : ''}`} aria-hidden="true" />
                         <span className="wa-meta">
@@ -817,7 +819,7 @@ export function OpsConsole({
                       id="ops-reply-input"
                       name="ops_reply_input"
                       className="wa-input"
-                      placeholder="Reply manually as Gurugram NDR desk (auto-pauses AI)..."
+                      placeholder={`Reply manually as ${opsDeskName} (auto-pauses AI)...`}
                       disabled={busy}
                       value={opsText}
                       onChange={(e) => setOpsText(e.target.value)}

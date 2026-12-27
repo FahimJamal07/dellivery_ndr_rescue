@@ -9,11 +9,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import templates
+from app.config import get_settings
 from app.dates import resolve_reattempt_date, today_ist
 from app.languages import detect_language
 from app.llm import LLMService, get_llm_service
 from app.local_demo import LOCAL_DEMO_MARKER, LocalDemoTMSClient, is_local_demo_conv
 from app.models import (
+    AppSettings,
     BrandConfig,
     Conversation,
     Message,
@@ -59,18 +61,41 @@ def _get_conv_lock(conv_id: str) -> asyncio.Lock:
 
 
 DEFAULT_ALLOWED_ACTIONS = ["reattempt", "address_update", "prepaid", "rto"]
+APP_SETTINGS_ID = "default"
+
+
+async def get_app_settings(session: AsyncSession) -> AppSettings:
+    """Fetch singleton runtime defaults, seeded from env config on first access."""
+    cfg = await session.get(AppSettings, APP_SETTINGS_ID)
+    if cfg is not None:
+        return cfg
+    env = get_settings()
+    cfg = AppSettings(
+        id=APP_SETTINGS_ID,
+        default_ops_contact=(env.default_ops_contact or "support@dellivery.example").strip(),
+        default_tone="warm",
+        default_language="en",
+        default_allowed_actions=list(DEFAULT_ALLOWED_ACTIONS),
+        reminder_after_seconds=max(0, int(env.reminder_after_seconds)),
+        max_reminders=max(0, min(5, int(env.max_reminders))),
+        ops_desk_name=(env.ops_desk_name or "Gurugram NDR Desk").strip(),
+    )
+    session.add(cfg)
+    await session.flush()
+    return cfg
 
 
 async def get_brand_config(session: AsyncSession, brand: str) -> BrandConfig:
     cfg = await session.get(BrandConfig, brand)
     if cfg is not None:
         return cfg
+    app_cfg = await get_app_settings(session)
     cfg = BrandConfig(
         brand=brand,
-        tone="warm",
-        allowed_actions=list(DEFAULT_ALLOWED_ACTIONS),
-        default_language="en",
-        ops_contact="support@dellivery.example",
+        tone=app_cfg.default_tone or "warm",
+        allowed_actions=list(app_cfg.default_allowed_actions or DEFAULT_ALLOWED_ACTIONS),
+        default_language=app_cfg.default_language or "en",
+        ops_contact=app_cfg.default_ops_contact,
         allow_discounts=False,
     )
     session.add(cfg)
@@ -1210,12 +1235,18 @@ class NDRRescueOrchestrator:
             if conv.human_takeover or conv.state == "HUMAN_TAKEOVER":
                 return {"status": "blocked", "reason": "Human takeover is active"}
 
-            if conv.reminder_count >= 1:
+            app_cfg = await get_app_settings(session)
+            max_rem = max(0, int(app_cfg.max_reminders))
+            desk_name = app_cfg.ops_desk_name or "Ops Desk"
+
+            if conv.reminder_count >= max_rem:
                 conv.state = "HANDED_TO_OPS"
-                _add_timeline(
-                    session, conv, "HANDED_TO_OPS",
-                    "No reply after 1 reminder — handed off to Gurugram NDR desk (no spam policy)",
-                )
+                if max_rem == 0:
+                    summary = f"Reminders disabled — handed off to {desk_name}"
+                else:
+                    noun = "reminder" if conv.reminder_count == 1 else "reminders"
+                    summary = f"No reply after {conv.reminder_count} {noun} — handed off to {desk_name} (no spam policy)"
+                _add_timeline(session, conv, "HANDED_TO_OPS", summary)
                 await session.flush()
                 return {"status": "handed_to_ops", "reminder_count": conv.reminder_count}
 
@@ -1223,7 +1254,7 @@ class NDRRescueOrchestrator:
             conv.reminder_count += 1
             conv.state = "REMINDED"
             _add_message(session, conv, "agent", msg_text, language=conv.language, provider="template", model="reminder-v1")
-            _add_timeline(session, conv, "REMINDER_SENT", "Sent single follow-up reminder (1/1 max)")
+            _add_timeline(session, conv, "REMINDER_SENT", f"Sent follow-up reminder ({conv.reminder_count}/{max_rem} max)")
             await session.flush()
             return {"status": "reminded", "reminder_count": conv.reminder_count, "message": msg_text}
 

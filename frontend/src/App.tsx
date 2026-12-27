@@ -115,9 +115,13 @@ export default function App() {
   const [tmsBannerNotice, setTmsBannerNotice] = useState<string | null>(null);
   const [openTmsDrawerSignal, setOpenTmsDrawerSignal] = useState(0);
 
-  useEffect(() => {
+  const refreshConfig = useCallback(() => {
     api.getConfig().then(setConfig).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    refreshConfig();
+  }, [refreshConfig]);
 
   useEffect(() => {
     if (tmsKey.trim()) {
@@ -287,6 +291,7 @@ export default function App() {
         <div style={{ display: tab === 'demo' ? 'contents' : 'none' }}>
           <Simulator
             isActive={tab === 'demo'}
+            opsDeskName={config?.ops_desk_name}
             onInspectInOps={jumpToOps}
             externalConvId={simTargetConvId}
             onExternalConvConsumed={() => setSimTargetConvId(null)}
@@ -308,13 +313,14 @@ export default function App() {
         <div style={{ display: tab === 'ops' ? 'contents' : 'none' }}>
           <OpsConsole
             isActive={tab === 'ops'}
+            opsDeskName={config?.ops_desk_name}
             focusConvId={focusConvId}
             onFocusConsumed={() => setFocusConvId(null)}
             onOpenInSimulator={jumpToSimulator}
           />
         </div>
         <div style={{ display: tab === 'brands' ? 'contents' : 'none' }}>
-          <BrandSettings />
+          <BrandSettings onSettingsSaved={refreshConfig} />
         </div>
       </main>
     </div>

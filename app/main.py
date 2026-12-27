@@ -22,6 +22,7 @@ from sqlalchemy.orm import selectinload
 from app.agent import (
     DEFAULT_ALLOWED_ACTIONS,
     NDRRescueOrchestrator,
+    get_app_settings,
     get_brand_config,
     replay_failed_writebacks,
 )
@@ -30,6 +31,7 @@ from app.db import AsyncSessionLocal, get_session, init_db
 from app.llm import get_llm_service
 from app.local_demo import build_local_demo_ndr, is_local_demo_conv
 from app.models import (
+    AppSettings,
     BrandConfig,
     Conversation,
     Message,
@@ -39,6 +41,7 @@ from app.models import (
 )
 from app.safety import redact_secrets, scrub_pii_for_llm
 from app.schemas import (
+    AppSettingsUpdate,
     BrandConfigUpdate,
     ConversationDetailOut,
     ConversationListOut,
@@ -409,8 +412,9 @@ async def tms_health(
 
 
 @app.get("/api/config/status")
-async def config_status() -> dict[str, Any]:
+async def config_status(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
     s = get_settings()
+    app_cfg = await get_app_settings(session)
     uptime_s = int((datetime.now(timezone.utc) - _runtime_state["started_at"]).total_seconds())
     return {
         "eval_hooks_enabled": s.eval_hooks_enabled,
@@ -424,6 +428,10 @@ async def config_status() -> dict[str, Any]:
         "auto_poll_interval_seconds": s.auto_poll_interval_seconds,
         "outbox_retry_interval_seconds": s.outbox_retry_interval_seconds,
         "allow_local_demo_fallback": s.allow_local_demo_fallback,
+        "default_ops_contact": app_cfg.default_ops_contact,
+        "reminder_after_seconds": app_cfg.reminder_after_seconds,
+        "max_reminders": app_cfg.max_reminders,
+        "ops_desk_name": app_cfg.ops_desk_name,
         "background_status": {
             "uptime_seconds": uptime_s,
             "sync_in_progress": _runtime_state["sync_in_progress"],
@@ -817,6 +825,8 @@ async def send_ops_message(
     if conv.opted_out or conv.state == "OPTED_OUT":
         raise HTTPException(status_code=409, detail="Customer opted out — outbound messaging is legally blocked")
 
+    app_cfg = await get_app_settings(session)
+    desk_slug = re.sub(r"[^a-z0-9]+", "-", (app_cfg.ops_desk_name or "ops-desk").lower()).strip("-") or "ops-desk"
     conv.human_takeover = True
     conv.state = "HUMAN_TAKEOVER"
     msg = Message(
@@ -825,7 +835,7 @@ async def send_ops_message(
         text=body.text.strip(),
         language=conv.language,
         provider="human_ops",
-        model="gurugram-desk",
+        model=desk_slug[:80],
     )
     session.add(msg)
     conv.last_agent_at = utcnow()
@@ -868,8 +878,9 @@ async def sweep_reminders(
     - REMINDED past SLA -> hands off to Gurugram NDR desk (never spams a 2nd reminder).
     - OPTED_OUT / RESOLVED / HUMAN_TAKEOVER / CLOSED_POLITE are strictly skipped.
     """
+    app_cfg = await get_app_settings(session)
     cutoff_seconds = (
-        get_settings().reminder_after_seconds
+        app_cfg.reminder_after_seconds
         if min_idle_seconds is None
         else min_idle_seconds
     )
@@ -1039,12 +1050,80 @@ async def export_exceptions_csv(session: AsyncSession = Depends(get_session)) ->
     )
 
 
-# --- Brand Policy Config Endpoints (G2) ---
+# --- Global Defaults & Brand Policy Config Endpoints (G2) ---
+
+
+def _serialize_app_settings(cfg: AppSettings) -> dict[str, Any]:
+    return {
+        "default_ops_contact": cfg.default_ops_contact,
+        "default_tone": cfg.default_tone,
+        "default_language": cfg.default_language,
+        "default_allowed_actions": cfg.default_allowed_actions or list(DEFAULT_ALLOWED_ACTIONS),
+        "reminder_after_seconds": cfg.reminder_after_seconds,
+        "max_reminders": cfg.max_reminders,
+        "ops_desk_name": cfg.ops_desk_name,
+        "allow_discounts": False,  # Hard policy invariant
+        "updated_at": cfg.updated_at.isoformat() if cfg.updated_at else None,
+    }
+
+
+@app.get("/api/settings")
+async def get_global_settings(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
+    cfg = await get_app_settings(session)
+    await session.commit()
+    return _serialize_app_settings(cfg)
+
+
+@app.put("/api/settings")
+async def update_global_settings(
+    body: AppSettingsUpdate,
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    cfg = await get_app_settings(session)
+    old_contact = cfg.default_ops_contact
+    if body.default_ops_contact is not None:
+        cfg.default_ops_contact = body.default_ops_contact
+    if body.default_tone is not None:
+        cfg.default_tone = body.default_tone
+    if body.default_language is not None:
+        cfg.default_language = body.default_language
+    if body.default_allowed_actions is not None:
+        cfg.default_allowed_actions = list(body.default_allowed_actions) or list(DEFAULT_ALLOWED_ACTIONS)
+    if body.reminder_after_seconds is not None:
+        cfg.reminder_after_seconds = body.reminder_after_seconds
+    if body.max_reminders is not None:
+        cfg.max_reminders = body.max_reminders
+    if body.ops_desk_name is not None:
+        cfg.ops_desk_name = body.ops_desk_name
+
+    updated_brands_count = 0
+    if (
+        body.default_ops_contact is not None
+        and body.propagate_default_contact
+        and old_contact != cfg.default_ops_contact
+    ):
+        matching = (
+            await session.execute(
+                select(BrandConfig).where(BrandConfig.ops_contact == old_contact)
+            )
+        ).scalars().all()
+        for b in matching:
+            b.ops_contact = cfg.default_ops_contact
+            updated_brands_count += 1
+
+    await session.commit()
+    res = _serialize_app_settings(cfg)
+    res["updated_brands_count"] = updated_brands_count
+    return res
 
 
 @app.get("/api/brands")
 async def list_brands(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
     rows = (await session.execute(select(BrandConfig).order_by(BrandConfig.brand))).scalars().all()
+    conv_brands = (
+        await session.execute(select(Conversation.brand).distinct())
+    ).scalars().all()
+    known = sorted({b for b in conv_brands if b} | {b.brand for b in rows if b.brand})
     return {
         "brands": [
             {
@@ -1056,7 +1135,8 @@ async def list_brands(session: AsyncSession = Depends(get_session)) -> dict[str,
                 "allow_discounts": False,  # Hard policy invariant
             }
             for b in rows
-        ]
+        ],
+        "known_brands": known,
     }
 
 
@@ -1066,7 +1146,10 @@ async def update_brand(
     body: BrandConfigUpdate,
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
-    cfg = await get_brand_config(session, brand)
+    clean_brand = brand.strip()
+    if not clean_brand or len(clean_brand) > 120 or any(ch in clean_brand for ch in ("\n", "\r", "<", ">")):
+        raise HTTPException(status_code=422, detail="Invalid brand name")
+    cfg = await get_brand_config(session, clean_brand)
     if body.tone is not None:
         cfg.tone = body.tone
     if body.allowed_actions is not None:
@@ -1085,6 +1168,20 @@ async def update_brand(
         "ops_contact": cfg.ops_contact,
         "allow_discounts": False,
     }
+
+
+@app.delete("/api/brands/{brand}")
+async def delete_brand(
+    brand: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    clean_brand = brand.strip()
+    cfg = await session.get(BrandConfig, clean_brand)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail="Brand policy not found")
+    await session.delete(cfg)
+    await session.commit()
+    return {"deleted": True, "brand": clean_brand}
 
 
 # --- Serve React Static Bundle (single-origin production deploy) ---

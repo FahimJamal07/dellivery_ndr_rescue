@@ -5,7 +5,27 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 _AWB_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_SAFE_CONTACT_RE = re.compile(r"^[A-Za-z0-9@._+\-]+$")
+_SAFE_CONTACT_RE = re.compile(r"^[A-Za-z0-9@._+\-() ]+$")
+_FORBIDDEN_CONTACT_RE = re.compile(r"(?::\/\/|\bwww\.|\bhttps?:|\bjavascript:|\bmailto:)", re.IGNORECASE)
+_SAFE_DESK_RE = re.compile(r"^[A-Za-z0-9 .&()\-_/]+$")
+
+
+def validate_safe_contact(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return None
+    s = re.sub(r" +", " ", v.strip())
+    if not s or any(ch in s for ch in ("\n", "\r", "\t")) or _FORBIDDEN_CONTACT_RE.search(s) or not _SAFE_CONTACT_RE.match(s):
+        raise ValueError("Contact must be a valid email, phone number (spaces/()/+/- allowed), or handle — no URLs")
+    return s
+
+
+def validate_safe_desk_name(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return None
+    s = re.sub(r" +", " ", v.strip())
+    if len(s) < 2 or _FORBIDDEN_CONTACT_RE.search(s) or not _SAFE_DESK_RE.match(s):
+        raise ValueError("Ops desk name must be 2–80 plain characters (no URLs or HTML)")
+    return s
 
 # --- Exact Eval Hook Contracts (from contest brief) ---
 
@@ -88,6 +108,27 @@ class PostResolveLLMReply(BaseModel):
 # --- Ops Console & Brand Config Schemas ---
 
 
+class AppSettingsUpdate(BaseModel):
+    default_ops_contact: Optional[str] = Field(default=None, min_length=3, max_length=120)
+    default_tone: Optional[Literal["warm", "concise", "formal"]] = None
+    default_language: Optional[Literal["en", "hinglish", "hi", "ta"]] = None
+    default_allowed_actions: Optional[list[Literal["reattempt", "address_update", "prepaid", "rto"]]] = None
+    reminder_after_seconds: Optional[int] = Field(default=None, ge=0, le=604800)
+    max_reminders: Optional[int] = Field(default=None, ge=0, le=5)
+    ops_desk_name: Optional[str] = Field(default=None, min_length=2, max_length=80)
+    propagate_default_contact: bool = True
+
+    @field_validator("default_ops_contact")
+    @classmethod
+    def _validate_default_ops_contact(cls, v: Optional[str]) -> Optional[str]:
+        return validate_safe_contact(v)
+
+    @field_validator("ops_desk_name")
+    @classmethod
+    def _validate_ops_desk_name(cls, v: Optional[str]) -> Optional[str]:
+        return validate_safe_desk_name(v)
+
+
 class BrandConfigUpdate(BaseModel):
     tone: Optional[Literal["warm", "concise", "formal"]] = None
     allowed_actions: Optional[list[Literal["reattempt", "address_update", "prepaid", "rto"]]] = None
@@ -97,12 +138,7 @@ class BrandConfigUpdate(BaseModel):
     @field_validator("ops_contact")
     @classmethod
     def _validate_ops_contact(cls, v: Optional[str]) -> Optional[str]:
-        if v is None:
-            return None
-        s = v.strip()
-        if not s or "://" in s or not _SAFE_CONTACT_RE.match(s):
-            raise ValueError("ops_contact must be an email, phone, or plain handle (no URLs or whitespace)")
-        return s
+        return validate_safe_contact(v)
 
 
 class OpsMessageRequest(BaseModel):

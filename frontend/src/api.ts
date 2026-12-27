@@ -1,4 +1,6 @@
 import type {
+  AppSettings,
+  AppSettingsUpdate,
   BrandConfig,
   ConfigStatus,
   ConversationDetail,
@@ -104,10 +106,20 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ text }),
     }),
-  listBrands: () => req<{ brands: BrandConfig[] }>('/api/brands'),
+  getSettings: () => req<AppSettings>('/api/settings'),
+  updateSettings: (payload: AppSettingsUpdate) =>
+    req<AppSettings>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  listBrands: () => req<{ brands: BrandConfig[]; known_brands?: string[] }>('/api/brands'),
   updateBrand: (brand: string, payload: Partial<BrandConfig>) =>
     req<BrandConfig>(`/api/brands/${encodeURIComponent(brand)}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+  deleteBrand: (brand: string) =>
+    req<{ deleted: boolean; brand: string }>(`/api/brands/${encodeURIComponent(brand)}`, {
+      method: 'DELETE',
     }),
 };

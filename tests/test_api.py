@@ -169,3 +169,95 @@ async def test_tms_health_probe_states_and_explanations():
     finally:
         main_mod.get_tms_client = orig_get_tms
         await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_global_settings_propagation_validation_reminders_and_brand_crud():
+    eng = build_engine("sqlite+aiosqlite:///:memory:")
+    await init_db(eng)
+    sm = async_sessionmaker(eng, expire_on_commit=False)
+
+    mock = MockTMS()
+    tms = TMSClient(base_url="https://mock.tms", transport=httpx.MockTransport(mock.handler), backoff_base=0.01)
+    orch = NDRRescueOrchestrator(tms_client=tms)
+
+    async def override_session():
+        async with sm() as s:
+            yield s
+
+    main_mod.app.dependency_overrides[get_session] = override_session
+    main_mod.app.dependency_overrides[main_mod.get_orchestrator] = lambda: orch
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=main_mod.app), base_url="http://test") as ac:
+            # 1. Seed default settings & two brands (one inherits default, one customized)
+            s0 = await ac.get("/api/settings")
+            assert s0.status_code == 200
+            assert s0.json()["default_ops_contact"] == "support@dellivery.example"
+            assert s0.json()["allow_discounts"] is False
+
+            await ac.put("/api/brands/DefaultBrand", json={"tone": "warm"})
+            await ac.put("/api/brands/CustomBrand", json={"ops_contact": "care@custombrand.in"})
+
+            # 2. Reject URLs / www. / newlines in contacts, accept spaced phone numbers
+            for bad in ("https://evil.example/phish", "www.evil.example", "a@b.com\ncc:x@y.com", "<b>hi</b>"):
+                r_bad = await ac.put("/api/settings", json={"default_ops_contact": bad})
+                assert r_bad.status_code == 422, f"Expected 422 for {bad!r}"
+
+            r_phone = await ac.put("/api/brands/CustomPhone", json={"ops_contact": "+91 98765 43210"})
+            assert r_phone.status_code == 200
+            assert r_phone.json()["ops_contact"] == "+91 98765 43210"
+
+            # 3. Updating global default propagates ONLY to brands still on previous default
+            upd = await ac.put(
+                "/api/settings",
+                json={
+                    "default_ops_contact": "help@newdesk.in",
+                    "default_tone": "concise",
+                    "default_language": "hinglish",
+                    "reminder_after_seconds": 0,
+                    "max_reminders": 2,
+                    "ops_desk_name": "Bengaluru Ops Desk",
+                    "propagate_default_contact": True,
+                },
+            )
+            assert upd.status_code == 200
+            assert upd.json()["updated_brands_count"] == 1
+            assert upd.json()["ops_desk_name"] == "Bengaluru Ops Desk"
+
+            brands_res = (await ac.get("/api/brands")).json()
+            by_name = {b["brand"]: b for b in brands_res["brands"]}
+            assert by_name["DefaultBrand"]["ops_contact"] == "help@newdesk.in"
+            assert by_name["CustomBrand"]["ops_contact"] == "care@custombrand.in"
+            assert by_name["CustomPhone"]["ops_contact"] == "+91 98765 43210"
+            assert "CustomBrand" in brands_res["known_brands"]
+
+            # 4. Config status reflects live DB settings
+            cfg = (await ac.get("/api/config/status")).json()
+            assert cfg["default_ops_contact"] == "help@newdesk.in"
+            assert cfg["max_reminders"] == 2
+            assert cfg["ops_desk_name"] == "Bengaluru Ops Desk"
+
+            # 5. New brand created via conversation inherits new global defaults
+            cr = await ac.post("/api/eval/conversations", json={"awb": "DLV1", "tms_api_key": "k-eval"})
+            assert cr.status_code == 200
+            conv_id = cr.json()["conversation_id"]
+            # Sweep without min_idle_seconds query param uses DB reminder_after_seconds (0)
+            sw1 = await ac.post("/api/ops/sweep-reminders")
+            sw2 = await ac.post("/api/ops/sweep-reminders")
+            sw3 = await ac.post("/api/ops/sweep-reminders")
+            assert sw1.json()["reminded"] == 1
+            assert sw2.json()["reminded"] == 1
+            assert sw3.json()["handed_to_ops"] == 1
+            detail = (await ac.get(f"/api/conversations/{conv_id}")).json()
+            assert any("Bengaluru Ops Desk" in e["summary"] for e in detail["timeline_events"])
+
+            # 6. Deleting a brand override succeeds once, then 404
+            d1 = await ac.delete("/api/brands/CustomPhone")
+            assert d1.status_code == 200 and d1.json()["deleted"] is True
+            d2 = await ac.delete("/api/brands/CustomPhone")
+            assert d2.status_code == 404
+    finally:
+        main_mod.app.dependency_overrides.clear()
+        await tms.aclose()
+        await eng.dispose()

@@ -55,14 +55,25 @@ const FLOW_STAGES = [
   },
 ];
 
-const SAFEGUARDS = [
+const BASE_SAFEGUARDS = [
   'Read-before-retry reconciliation catches writes that landed before an HTTP drop',
   'Anti-promise guardrail blocks discounts, refunds & free delivery across all 4 scripts',
-  'Strictly 1 follow-up reminder before handing non-responders to the Gurugram NDR desk',
   'Live per-brand policy controls tone, default language & allowed recovery actions',
 ];
 
 export function Overview({ config, onTryDemo, onOpenOps, onOpenBrands }: Props) {
+  const maxRem = config?.max_reminders ?? 1;
+  const deskName = config?.ops_desk_name || 'Gurugram NDR Desk';
+  const reminderRule =
+    maxRem === 0
+      ? `Reminders disabled — non-responders route directly to the ${deskName}`
+      : `Strictly ${maxRem} follow-up reminder${maxRem === 1 ? '' : 's'} before handing non-responders to the ${deskName}`;
+  const SAFEGUARDS = [
+    BASE_SAFEGUARDS[0],
+    BASE_SAFEGUARDS[1],
+    reminderRule,
+    BASE_SAFEGUARDS[2],
+  ];
   return (
     <div className="overview-wrap">
       <section className="hero-panel">

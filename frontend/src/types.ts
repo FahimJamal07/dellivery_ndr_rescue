@@ -122,6 +122,30 @@ export interface OpsMetrics {
   server_time?: string;
 }
 
+export interface AppSettings {
+  default_ops_contact: string;
+  default_tone: 'warm' | 'concise' | 'formal';
+  default_language: 'en' | 'hinglish' | 'hi' | 'ta';
+  default_allowed_actions: string[];
+  reminder_after_seconds: number;
+  max_reminders: number;
+  ops_desk_name: string;
+  allow_discounts: boolean;
+  updated_at?: string | null;
+  updated_brands_count?: number;
+}
+
+export interface AppSettingsUpdate {
+  default_ops_contact?: string;
+  default_tone?: 'warm' | 'concise' | 'formal';
+  default_language?: 'en' | 'hinglish' | 'hi' | 'ta';
+  default_allowed_actions?: string[];
+  reminder_after_seconds?: number;
+  max_reminders?: number;
+  ops_desk_name?: string;
+  propagate_default_contact?: boolean;
+}
+
 export interface BrandConfig {
   brand: string;
   tone: 'warm' | 'concise' | 'formal';
@@ -143,6 +167,10 @@ export interface ConfigStatus {
   auto_poll_interval_seconds?: number;
   outbox_retry_interval_seconds?: number;
   allow_local_demo_fallback?: boolean;
+  default_ops_contact?: string;
+  reminder_after_seconds?: number;
+  max_reminders?: number;
+  ops_desk_name?: string;
   background_status?: BackgroundStatus;
 }
 

@@ -40,7 +40,10 @@ class Settings(BaseSettings):
 
     # Eval hooks & Ops policy
     eval_hooks_enabled: bool = True
+    default_ops_contact: str = "support@dellivery.example"
     reminder_after_seconds: int = 7200
+    max_reminders: int = 1
+    ops_desk_name: str = "Gurugram NDR Desk"
     auto_poll_interval_seconds: int = 0
     outbox_retry_interval_seconds: int = 0
     allow_local_demo_fallback: bool = True

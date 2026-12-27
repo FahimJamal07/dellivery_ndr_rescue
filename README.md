@@ -54,13 +54,17 @@ flowchart LR
     - **₹0 paths (do NOT consume the `1/1` LLM slot):** `STOP` opt-out, pure thanks (`POST_RESOLVE_ACK`), short double-check reconfirmation questions (`"Is it confirmed?"`, `"confirm ho gaya?"`, Hindi/Tamil equivalents), abuse, and discount demands.
     - **Strict 1-time dynamic Q&A (`POST_RESOLVE_LLM_REPLY`, zero DB migration):** The first substantive query after `RESOLVED` invokes a guarded read-only `reply_post_resolve()` call once (no raw `line1`, phone, or name sent to Gemini; exact saved addresses and payment links rendered locally to prevent leaks/hallucinated URLs; `check_output_safety()` enforced).
     - **All subsequent queries:** Skip the LLM completely (`post-resolve-support-v1`, ₹0, 0 writes) and return the customer-service contact template (`ops_contact`, `POST_RESOLVE_SUPPORT_REDIRECT`).
+11. **Runtime Global Defaults & Flexible Brand Policy (`app_settings`, `brand_configs`):**
+    - Env defaults (`DEFAULT_OPS_CONTACT`, `REMINDER_AFTER_SECONDS`, `MAX_REMINDERS`, `OPS_DESK_NAME`) seed a singleton `app_settings` table editable live from **Brand Policy & Defaults** via `GET /api/settings` and `PUT /api/settings`.
+    - Updating `default_ops_contact` with `propagate_default_contact=true` updates brands still using the previous default while leaving explicitly customized brands untouched.
+    - Supports arbitrary free-text brand overrides (datalist seeded from `known_brands` returned by `GET /api/brands`), `DELETE /api/brands/{brand}` to revert an override to global defaults, dynamic `ops_desk_name` / `max_reminders` across handoffs & UI, and spaced phone numbers in support contacts (URLs, HTML, and control chars remain blocked). `allow_discounts` stays hard-locked to `false`.
 
 ### Security & Compliance Controls
 - **Path Traversal & Static Serving:** `serve_spa` resolves paths against `_DIST_ROOT` and enforces `candidate.is_relative_to(_DIST_ROOT)`.
 - **SQL Injection Hygiene:** All database queries use parameterized SQLAlchemy 2.0 ORM statements; `list_conversations` `ilike` search escapes `\`, `%`, and `_` wildcards and caps `q` at 100 chars.
 - **AWB URL/Path Validation:** `validate_awb()` enforces `^[A-Za-z0-9_-]{1,64}$` in `TMSClient`, `EvalCreateConversationRequest`, and `/webhooks/tms`.
 - **State-Machine & Concurrency Hardening:** Per-conversation `_conv_locks` protect `handle_customer_message`, `send_reminder`, and `replay_failed_writebacks`; outbox replay refreshes state and skips non-`opt_out` rows for `OPTED_OUT` / `CLOSED_POLITE` threads and mismatched actions on `RESOLVED` threads; `_commit_proposal()` re-checks live `brand_cfg.allowed_actions` right before TMS write-back; `toggle_takeover` blocks `OPTED_OUT` (`409`) and restores `CLOSED_POLITE` / `AWAITING_CONFIRMATION` instead of blindly resetting to `AWAITING_REPLY`.
-- **CSV Formula Injection & Input Bounds:** `export_exceptions_csv` prefixes leading `=`, `+`, `-`, `@`, tab, and CR characters with `'`. Request schemas enforce `max_length` caps (`text ≤ 2000`, `customer_name ≤ 120`) and safe-format validation on `BrandConfigUpdate.ops_contact` (blocks URLs/whitespace).
+- **CSV Formula Injection & Input Bounds:** `export_exceptions_csv` prefixes leading `=`, `+`, `-`, `@`, tab, and CR characters with `'`. Request schemas enforce `max_length` caps (`text ≤ 2000`, `customer_name ≤ 120`) and safe-format validation on `BrandConfigUpdate.ops_contact` / `AppSettingsUpdate.default_ops_contact` (blocks URLs, HTML, and control characters while allowing emails, handles, and spaced phone numbers).
 - **Webhook & HTTP Hardening:** `/webhooks/tms` enforces a 256 KB body limit and optional HMAC-SHA256 verification (`X-TMS-Signature`) when `TMS_WEBHOOK_SECRET` is configured. Responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy`. The `Dockerfile` runs as a non-root `appuser`.
 
 > **Production Configuration Requirement (`KEY_ENCRYPTION_SECRET`):** When `APP_ENV=production`, the service validates at startup that `KEY_ENCRYPTION_SECRET` is configured to a strong secret (at least 24 characters) and refuses to start if it is missing or too short. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Keep the same secret across redeploys — rotating it prevents decrypting previously stored tenant API keys (resulting in `409 Conflict` prompts to start a fresh scenario). On Render, `render.yaml` generates this automatically via `generateValue: true`.
@@ -109,7 +113,7 @@ python -m venv .venv
 pip install -r requirements.txt
 copy .env.example .env      # fill GEMINI_API_KEY, DEFAULT_TMS_API_KEY, KEY_ENCRYPTION_SECRET (and optional TMS_WEBHOOK_SECRET)
 
-# Run unit + fault-injection + E2E + security compliance tests (39 tests)
+# Run unit + fault-injection + E2E + security compliance tests (40 tests)
 pytest -v
 
 # Build frontend (served from FastAPI single origin)

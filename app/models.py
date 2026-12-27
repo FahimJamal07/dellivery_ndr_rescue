@@ -154,6 +154,24 @@ class WritebackLedger(Base):
     )
 
 
+class AppSettings(Base):
+    __tablename__ = "app_settings"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default="default")
+    default_ops_contact: Mapped[str] = mapped_column(String(120), default="support@dellivery.example")
+    default_tone: Mapped[str] = mapped_column(String(40), default="warm")  # warm | concise | formal
+    default_language: Mapped[str] = mapped_column(String(16), default="en")
+    default_allowed_actions: Mapped[list[str]] = mapped_column(
+        JSON, default=lambda: ["reattempt", "address_update", "prepaid", "rto"]
+    )
+    reminder_after_seconds: Mapped[int] = mapped_column(Integer, default=7200)
+    max_reminders: Mapped[int] = mapped_column(Integer, default=1)
+    ops_desk_name: Mapped[str] = mapped_column(String(80), default="Gurugram NDR Desk")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class BrandConfig(Base):
     __tablename__ = "brand_configs"
 
